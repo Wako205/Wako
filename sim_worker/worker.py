@@ -160,6 +160,20 @@ def _drive_id(path):
     except Exception: return ''
 
 
+SID_RETRY_S = 60
+
+
+def _sid(path, st):
+    """The Drive id of a file, kept while the file is unchanged. A new file has no id until Google Drive has uploaded
+    it, so an empty answer is asked again after SID_RETRY_S (else a summary written by the assistant would never show)."""
+    key, ver, now = ('sid', path), (st.st_mtime, st.st_size), time.time()
+    hit = _cache.get(key)
+    if hit and hit[0] == ver and (hit[2] or now - hit[1] < SID_RETRY_S): return hit[2]
+    v = _drive_id(path)
+    _cache[key] = (ver, now, v)
+    return v
+
+
 def _cached(kind, path, st, make):
     """One value per file and kind, made again when the file's modification time or size changed (one entry per file,
     so that a summary rewritten every turn does not pile up copies)."""
@@ -204,9 +218,8 @@ def summary_info(path):
         t = re.search(r'<title>(.*?)</title>', s, re.S)
         prog = [_strip(m.group(1))[:90] for m in re.finditer(r'<h3[^>]*>(.*?)</h3>', s, re.S)]
         prog = [x for x in prog if re.search(r'[0-9.]+ of [0-9.]+ = [0-9.]+ ?%', x)]
-        return {'title': _strip(t.group(1))[:120] if t else '', 'progress': prog[:6], 'updated': int(st.st_mtime * 1000),
-                'sid': _drive_id(path)}
-    return _cached('i', path, st, make)
+        return {'title': _strip(t.group(1))[:120] if t else '', 'progress': prog[:6], 'updated': int(st.st_mtime * 1000)}
+    return dict(_cached('i', path, st, make), sid=_sid(path, st))
 
 
 def library_index(conf):
@@ -232,7 +245,7 @@ def library_index(conf):
         out.append(dict(info, name=n, overall=overall.get(n, ''), notes=os.path.exists(os.path.join(p, 'session-notes.md'))))
     brief = {}
     if bst is not None:
-        brief = {'sid': _cached('id', bpath, bst, lambda: _drive_id(bpath)), 'updated': int(bst.st_mtime * 1000)}
+        brief = {'sid': _sid(bpath, bst), 'updated': int(bst.st_mtime * 1000)}
     return {'projects': out[:20], 'briefing': brief}
 
 

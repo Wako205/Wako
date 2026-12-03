@@ -264,6 +264,28 @@ class Case(unittest.TestCase):
         self.assertEqual(worker.library_index(self.conf)['projects'][0]['title'], 'New')
         self.assertEqual(worker.summary_path(os.path.join(self.root, 'JPCM_Review_Sims', 'runs')), '')
 
+    def test_a_new_summary_gets_its_drive_id_once_google_drive_has_uploaded_it(self):
+        self.make_library()
+        ids = {'n': 0}
+
+        def drive_id(path):
+            ids['n'] += 1
+            return '' if ids['n'] <= 2 else '1c0W1QMyAJ9U3NeI2VBOqTnAJUpF5NN0Q'   # summary and briefing: not uploaded yet
+        orig, orig_retry = worker._drive_id, worker.SID_RETRY_S
+        worker._drive_id = drive_id
+        try:
+            worker.SID_RETRY_S = 3600
+            self.assertEqual(worker.library_index(self.conf)['projects'][1]['sid'], '')
+            self.assertEqual(worker.library_index(self.conf)['projects'][1]['sid'], '')        # not asked again at once
+            self.assertEqual(ids['n'], 2)
+            worker.SID_RETRY_S = 0
+            lib = worker.library_index(self.conf)
+            self.assertEqual((lib['projects'][1]['sid'], lib['briefing']['sid']), ('1c0W1QMyAJ9U3NeI2VBOqTnAJUpF5NN0Q',) * 2)
+            n = ids['n']; worker.library_index(self.conf)
+            self.assertEqual(ids['n'], n)                                                    # a known id is kept
+        finally:
+            worker._drive_id, worker.SID_RETRY_S = orig, orig_retry
+
     def test_cloud_only_project_files_are_downloaded_before_the_turn(self):
         self.make_library()
         pdir = os.path.join(self.root, 'JPCM_Review_Sims')
