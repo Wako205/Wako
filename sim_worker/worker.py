@@ -1,22 +1,26 @@
 #!/usr/bin/env python3
-"""Worker of the Wako205 simulation service. Runs on the Mac mini (launchd); standard library only.
+"""Worker of the Wako205 simulation platform. Runs on the Mac mini (launchd); standard library only.
 
-Loop: ask the backend for the next message of a simulation conversation (sim_claim), run one turn of Claude Code
-(headless, --bare) in the folder of that conversation, and send back the reply, its figures and the state of any
-GPU request (sim_report).
+The platform is organised by project: every top-level folder of the simulation library (mumax_Sim_KM) is a project
+with its session-notes.md and PROJECT_SUMMARY.html, and each account has one conversation per project.
 
-The agent has one tool, Bash, and Bash runs inside the macOS sandbox of Claude Code: it reads the simulation
-library, writes only the folder of its conversation and has no network. It never sees a key: the Anthropic key
-comes from the key helper, and the cloud GPU keys are only read by gpu.py in this process.
+Loop: report the projects (title and progress read from their summaries), ask the backend for the next message
+(sim_claim), run one turn of Claude Code (headless, --bare) for that project, and send back the reply, its figures
+and pages, and the state of any GPU request (sim_report).
+
+The agent has one tool, Bash, and Bash runs inside the macOS sandbox of Claude Code: it reads the library, writes
+its conversation folder and, when the account may (the administrator, or the owner of the project), the project
+folder; it has no network. It never sees a key: the Anthropic key comes from the key helper, and the cloud GPU keys
+are only read by gpu.py in this process.
 
 Files: ~/.wako_sim/config.json (overrides DEFAULTS), ~/.wako_sim/worker_secret (shared with the backend, Script
 Property SIM_WORKER_SECRET), ~/.wako_sim/ledger.json (GPU spending). Usage: worker.py [--once]"""
-import base64, hashlib, json, os, re, socket, subprocess, sys, threading, time, urllib.request
+import base64, hashlib, html as htmlmod, json, os, re, socket, subprocess, sys, threading, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gpu
 
-VERSION = '1'
+VERSION = '2'
 HOME = os.path.expanduser('~')
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONF_DIR = os.environ.get('WAKO_SIM_CONF') or os.path.join(HOME, '.wako_sim')
@@ -31,7 +35,7 @@ DEFAULTS = {
     'turn_timeout_s': 1500,            # one turn of the agent
     'turn_budget_usd': 3.0,            # Claude cost limit of one turn (--max-budget-usd)
     'poll_s': 5, 'idle_poll_s': 15,    # idle_poll_s after 5 minutes without work
-    'max_images': 6, 'max_image_bytes': 2000000,
+    'max_images': 6, 'max_image_bytes': 2000000, 'max_pages': 3, 'max_page_bytes': 3000000,
     'gpu': dict(gpu.DEFAULTS),
 }
 
@@ -85,70 +89,148 @@ def workspace(conf, user, thread):
     return ws
 
 
-def agent_settings(conf, ws):
-    """Settings of one turn. Everything the agent does goes through sandboxed Bash; the escape hatch is off."""
+PROJECT_RE = re.compile(r'[A-Za-z][A-Za-z0-9_-]{2,39}')
+NOTES_TEMPLATE = """# Session Notes
+Last updated: {date}
+## Current state
+- {date}: Project created through the Wako205 simulation platform by the account "{user}".
+## Decisions made
+## Open questions
+## Next steps
+## Gotchas
+"""
+
+
+def project_dir(conf, name):
+    """The folder of a project of the library, or '' when the name is not a plain top-level folder name."""
+    name = str(name or '')
+    if not PROJECT_RE.fullmatch(name): return ''
+    root = os.path.realpath(conf['sim_root']); p = os.path.join(root, name)
+    return p if os.path.dirname(os.path.realpath(p)) == root else ''
+
+
+def agent_settings(conf, ws, ctx=None):
+    """Settings of one turn. Everything the agent does goes through sandboxed Bash; the escape hatch is off.
+    Reads: the library only. Writes: the working directory (the conversation folder), TMPDIR, and, when the account may,
+    the project folder; the administrator also the two files at the root that describe all projects."""
+    ctx = ctx or {}
+    write = []
+    if ctx.get('write') and ctx.get('pdir'): write.append(ctx['pdir'])
+    if ctx.get('admin'): write += [os.path.join(conf['sim_root'], 'session-notes.md'), os.path.join(conf['sim_root'], 'ALL_PROJECTS_BRIEFING.html')]
+    fs = {'denyRead': ['~/'], 'allowRead': [conf['sim_root']]}
+    if write: fs['allowWrite'] = write
     return {
         'apiKeyHelper': conf['key_helper'],
         'permissions': {'allow': ['Bash'], 'deny': ['WebFetch', 'WebSearch']},
         'sandbox': {
             'enabled': True, 'failIfUnavailable': True, 'allowUnsandboxedCommands': False, 'autoAllowBashIfSandboxed': True,
-            # Home is unreadable except the simulation library; writes: the working directory (this conversation) and TMPDIR.
-            'filesystem': {'denyRead': ['~/'], 'allowRead': [conf['sim_root']]},
+            'filesystem': fs,
             'network': {'allowedDomains': []},
         },
     }
 
 
-def guide(conf, ws, user):
-    g = conf['gpu']
+def guide(conf, ws, user, ctx=None):
+    ctx = ctx or {}; g = conf['gpu']
     t = rd(os.path.join(HERE, 'AGENT_GUIDE.md'))
+    mode = ('write: you work directly in the project folder' if ctx.get('write') else
+            'read only: the project folder is read only for this account; you work in your conversation folder')
     for k, v in (('LIBRARY', conf['sim_root']), ('WORKSPACE', ws), ('ACCOUNT', user), ('PRICE', '%g' % g['price_cny_h']),
-                 ('AUTO_LIMIT', '%g' % g['auto_limit_cny']), ('TURN_MIN', str(conf['turn_timeout_s'] // 60))):
+                 ('AUTO_LIMIT', '%g' % g['auto_limit_cny']), ('TURN_MIN', str(conf['turn_timeout_s'] // 60)),
+                 ('PROJECT', ctx.get('project') or '(none)'), ('PROJECT_DIR', ctx.get('pdir') or '(none)'), ('MODE', mode),
+                 ('SHOW', os.path.join(ws, 'out')), ('REQ', os.path.join(ws, 'gpu_requests'))):
         t = t.replace('{{' + k + '}}', v)
     return t
 
 
+_cache = {}
+
+
+def _drive_id(path):
+    """The Google Drive id of a synced file (macOS File Provider attribute), or ''."""
+    try:
+        r = subprocess.run(['xattr', '-p', 'com.google.drivefs.item-id#S', path], capture_output=True, text=True, timeout=10)
+        v = r.stdout.strip()
+        return v if re.fullmatch(r'[A-Za-z0-9_-]{20,80}', v) else ''
+    except Exception: return ''
+
+
+def _html_text(path):
+    """Text of an HTML file without its embedded images, cached by modification time and size."""
+    try: st = os.stat(path)
+    except OSError: return None, None
+    key = ('t', path, st.st_mtime, st.st_size)
+    if key not in _cache:
+        try: s = rd(path)
+        except Exception: s = ''
+        _cache[key] = re.sub(r'data:[^"\')\s]+', '', s)
+    return _cache[key], st
+
+
+def _strip(x): return re.sub(r'\s+', ' ', htmlmod.unescape(re.sub(r'<[^>]+>', '', x))).strip()
+
+
+def summary_info(path):
+    """Title, progress lines ("CPU items: 9 of 9 = 100 %") and Drive id of a PROJECT_SUMMARY.html, or None."""
+    s, st = _html_text(path)
+    if s is None: return None
+    key = ('i', path, st.st_mtime, st.st_size)
+    if key not in _cache:
+        t = re.search(r'<title>(.*?)</title>', s, re.S)
+        prog = [_strip(m.group(1))[:90] for m in re.finditer(r'<h3[^>]*>(.*?)</h3>', s, re.S)]
+        prog = [x for x in prog if re.search(r'[0-9.]+ of [0-9.]+ = [0-9.]+ ?%', x)]
+        _cache[key] = {'title': _strip(t.group(1))[:120] if t else '', 'progress': prog[:6], 'updated': int(st.st_mtime * 1000),
+                       'sid': _drive_id(path)}
+    return _cache[key]
+
+
 def library_index(conf):
-    """The projects of the library and their runs (names only), offered in the Simulation tab as starting points."""
+    """The projects of the library for the Simulation tab: name, title and progress from PROJECT_SUMMARY.html, the
+    overall figure from ALL_PROJECTS_BRIEFING.html ("1. JPCM_Review_Sims: 78 %"), and whether notes exist."""
+    root = conf['sim_root']
+    try: names = sorted(os.listdir(root))
+    except OSError: return {'projects': [], 'briefing': {}}
+    overall = {}
+    bpath = os.path.join(root, 'ALL_PROJECTS_BRIEFING.html')
+    b, bst = _html_text(bpath)
+    if b:
+        for m in re.finditer(r'<h2[^>]*>(.*?)</h2>', b, re.S):
+            x = re.sub(r'^\d+\.\s*', '', _strip(m.group(1)))
+            if ':' in x: overall[x.split(':', 1)[0].strip()] = x.split(':', 1)[1].strip()[:60]
     out = []
-    try: names = sorted(os.listdir(conf['sim_root']))
-    except OSError: return out
     for n in names:
-        p = os.path.join(conf['sim_root'], n)
-        if n.startswith(('_', '.')) or not os.path.isdir(p): continue
-        rp = os.path.join(p, 'runs'); runs = []
-        if os.path.isdir(rp): runs = sorted(x for x in os.listdir(rp) if not x.startswith('.') and os.path.isdir(os.path.join(rp, x)))[:60]
-        out.append({'name': n[:80], 'runs': [r[:80] for r in runs]})
-    return out[:20]
+        p = os.path.join(root, n)
+        if n.startswith(('_', '.')) or not os.path.isdir(p) or not PROJECT_RE.fullmatch(n): continue
+        info = summary_info(os.path.join(p, 'PROJECT_SUMMARY.html')) or {'title': '', 'progress': [], 'updated': 0, 'sid': ''}
+        out.append(dict(info, name=n, overall=overall.get(n, ''), notes=os.path.exists(os.path.join(p, 'session-notes.md'))))
+    brief = {}
+    if bst is not None:
+        k = ('id', bpath, bst.st_mtime, bst.st_size)
+        if k not in _cache: _cache[k] = _drive_id(bpath)
+        brief = {'sid': _cache[k], 'updated': int(bst.st_mtime * 1000)}
+    return {'projects': out[:20], 'briefing': brief}
 
 
-def library_base(conf, base):
-    """A starting point chosen in the page, if it is a folder inside the library; else ''."""
-    base = str(base or '').strip('/')
-    if not base or '..' in base.split('/'): return ''
-    root = os.path.realpath(conf['sim_root']); p = os.path.realpath(os.path.join(root, base))
-    return base if p.startswith(root + os.sep) and os.path.isdir(p) and not base.startswith('_') else ''
-
-
-def run_agent(conf, ws, user, text, session, tick=None, base=''):
-    """One turn of Claude Code in ws. Returns {reply, session, usd, error}."""
+def run_agent(conf, ws, user, text, session, tick=None, ctx=None):
+    """One turn of Claude Code in ws (the conversation folder). Returns {reply, session, usd, error}."""
+    ctx = ctx or {}
     run = os.path.join(CONF_DIR, 'run'); os.makedirs(run, exist_ok=True)
-    sp = os.path.join(run, 'settings.json'); wr(sp, json.dumps(agent_settings(conf, ws)))
+    sp = os.path.join(run, 'settings.json'); wr(sp, json.dumps(agent_settings(conf, ws, ctx)))
     tmp = os.environ.get('TMPDIR') or '/tmp'
     # No secret in this environment: the sandboxed commands inherit it. Inside the sandbox the temporary directory is
     # /tmp/claude-<uid> (measured on the Mac mini, Claude Code 2.1.330): the matplotlib cache goes there.
     env = {'PATH': os.path.dirname(conf['claude_bin']) + ':/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'HOME': HOME,
            'TMPDIR': tmp, 'LANG': 'en_US.UTF-8', 'MPLBACKEND': 'Agg', 'MPLCONFIGDIR': '/tmp/claude-%d/mpl' % os.getuid(),
            'PYTHONDONTWRITEBYTECODE': '1', 'USER': os.environ.get('USER', '')}
-    msg = '[Message from the account "%s" through the Wako205 simulation chat]\n' % user
-    if base: msg += ('[This conversation continues "%s" of the library: start from its notes, scripts and results, '
-                     'and copy what you need into your working directory.]\n' % base)
+    msg = '[Message from the account "%s" through the Wako205 simulation platform]\n' % user
+    if ctx.get('project'):
+        msg += '[Project "%s" (%s)%s]\n' % (ctx['project'], ctx['pdir'], ', created for this conversation' if ctx.get('created') else '')
     msg += text
 
     def once(sid):
         cmd = [conf['claude_bin'], '--bare', '-p', msg, '--output-format', 'json', '--permission-mode', 'dontAsk',
                '--tools', 'Bash', '--settings', sp, '--setting-sources', 'user', '--strict-mcp-config', '--model', conf['model'],
-               '--max-budget-usd', str(conf['turn_budget_usd']), '--append-system-prompt', guide(conf, ws, user)]
+               '--max-budget-usd', str(conf['turn_budget_usd']), '--append-system-prompt', guide(conf, ws, user, ctx)]
         if sid: cmd += ['--resume', sid]
         t0 = time.time()
         p = subprocess.Popen(cmd, cwd=ws, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -183,8 +265,8 @@ def run_agent(conf, ws, user, text, session, tick=None, base=''):
 
 
 def collect(conf, ws, since):
-    """Images written under out/ during this turn (shown in the chat), and the names of the other new files."""
-    imgs, others = [], []
+    """Images and HTML pages written under out/ during this turn (shown in the chat), and the names of the other new files."""
+    imgs, pages, others = [], [], []
     base = os.path.join(ws, 'out')
     for root, _, names in os.walk(base):
         for n in names:
@@ -194,10 +276,15 @@ def collect(conf, ws, since):
             if st.st_mtime < since - 2 or n.startswith('.'): continue
             rel = os.path.relpath(p, ws)
             if n.lower().endswith(('.png', '.jpg', '.jpeg')) and st.st_size <= conf['max_image_bytes']: imgs.append((st.st_mtime, rel, p))
+            elif n.lower().endswith(('.html', '.htm')) and st.st_size <= conf['max_page_bytes']: pages.append((st.st_mtime, rel, p))
             else: others.append({'name': rel, 'bytes': st.st_size})
     imgs.sort()
     keep = imgs[-conf['max_images']:]
     for _, rel, p in imgs[:-conf['max_images']] if len(imgs) > conf['max_images'] else []:
+        others.append({'name': rel, 'bytes': os.path.getsize(p)})
+    pages.sort()
+    keep += pages[-conf['max_pages']:]
+    for _, rel, p in pages[:-conf['max_pages']] if len(pages) > conf['max_pages'] else []:
         others.append({'name': rel, 'bytes': os.path.getsize(p)})
     files = [{'name': rel, 'data': base64.b64encode(rd(p, 'rb')).decode()} for _, rel, p in keep]
     return files, others[:40]
@@ -221,10 +308,26 @@ def hydrate_loop(conf):
         time.sleep(600)
 
 
+def project_context(conf, job, user):
+    """Which project this turn works on, and how: {project, pdir, write, admin, created} or an error text.
+    A project folder is created only for the account that owns the project (the backend says so with 'create')."""
+    name = str(job.get('project') or '')
+    if not name: return {}, ''
+    pdir = project_dir(conf, name)
+    if not pdir: return {}, 'The project name "%s" is not valid.' % name
+    created = False
+    if not os.path.isdir(pdir):
+        if not job.get('create'): return {}, 'The project folder "%s" was not found in the simulation library.' % name
+        os.makedirs(pdir)
+        wr(os.path.join(pdir, 'session-notes.md'), NOTES_TEMPLATE.format(date=time.strftime('%Y-%m-%d'), user=user))
+        created = True; log('project created', name, 'for', user)
+    return {'project': name, 'pdir': pdir, 'write': bool(job.get('write')), 'admin': bool(job.get('admin')), 'created': created}, ''
+
+
 def handle(conf, job):
     thread, user = str(job['threadId']), str(job['username'])
     ws = workspace(conf, user, thread)
-    log('turn', user, thread, repr(job.get('text', ''))[:80])
+    log('turn', user, thread, job.get('project') or '-', repr(job.get('text', ''))[:80])
     t0 = time.time()
 
     def tick(sec):
@@ -232,11 +335,14 @@ def handle(conf, job):
         except Exception as e: log('progress failed', repr(e))
 
     try:
-        res = run_agent(conf, ws, user, job.get('text', ''), job.get('sessionId') or None, tick, library_base(conf, job.get('base')))
+        ctx, err = project_context(conf, job, user)
+        if err: res = {'reply': err, 'session': job.get('sessionId'), 'usd': 0, 'error': True}
+        else: res = run_agent(conf, ws, user, job.get('text', ''), job.get('sessionId') or None, tick, ctx)
     except Exception as e:
+        ctx = {}
         log('agent failed', repr(e)); res = {'reply': 'The simulation worker could not run this turn: %s' % e, 'session': job.get('sessionId'), 'usd': 0, 'error': True}
     files, others = collect(conf, ws, t0)
-    try: g = gpu.scan(conf, ws, user, thread)
+    try: g = gpu.scan(conf, ws, user, thread, [ctx['pdir'], ws] if ctx.get('write') else [ws])
     except Exception as e:
         log('gpu scan failed', repr(e)); g = {'jobs': [], 'approvals': []}
     body = {'action': 'sim_report', 'threadId': thread, 'reply': res['reply'], 'sessionId': res.get('session') or '',

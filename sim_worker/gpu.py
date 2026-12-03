@@ -47,8 +47,11 @@ def committed(L, thread=None, mon=None):
     return round(s, 2)
 
 
-def validate(req, ws, g):
-    """Returns the list of problems of a request (empty when it is acceptable)."""
+def validate(req, ws, g, roots=None):
+    """Returns the list of problems of a request (empty when it is acceptable). Files are relative to the first of
+    `roots` (the project folder when the conversation may write it, else the conversation folder) or absolute, and
+    must lie inside one of the roots."""
+    roots = [os.path.realpath(r) for r in (roots or [ws])]
     bad = []
     try: est = float(req.get('est_cny'))
     except (TypeError, ValueError): est = -1
@@ -57,12 +60,13 @@ def validate(req, ws, g):
     cmd = req.get('command')
     if not isinstance(cmd, str) or not cmd.strip() or len(cmd) > 500 or '\n' in cmd: bad.append('command must be one line of at most 500 characters')
     files = req.get('files')
-    if not isinstance(files, list) or not files or len(files) > 40: bad.append('files must list 1 to 40 files of this conversation folder')
+    if not isinstance(files, list) or not files or len(files) > 40: bad.append('files must list 1 to 40 files of the project')
     else:
-        total = 0; root = os.path.realpath(ws)
+        total = 0
         for f in files:
-            p = os.path.realpath(os.path.join(ws, str(f)))
-            if not p.startswith(root + os.sep) or not os.path.isfile(p): bad.append('file not found in this conversation folder: %s' % f); continue
+            p = os.path.realpath(os.path.join(roots[0], str(f)))
+            if not any(p.startswith(r + os.sep) for r in roots) or not os.path.isfile(p):
+                bad.append('file not found in the project folder: %s' % f); continue
             total += os.path.getsize(p)
         if total > g['max_job_bytes']: bad.append('the files are larger than %d bytes in total' % g['max_job_bytes'])
     return bad
@@ -85,7 +89,7 @@ def view(j):
     return {k: j.get(k) for k in ('id', 'name', 'est_cny', 'budget_cny', 'state', 'note', 'task_id', 'actual_cny', 'basis')}
 
 
-def scan(conf, ws, user, thread):
+def scan(conf, ws, user, thread, roots=None):
     """Handles the new requests of a conversation. Returns {'jobs': all GPU jobs of the conversation, 'approvals': those waiting}."""
     g = conf['gpu']; L = load(conf); changed = False
     for f in sorted(glob.glob(os.path.join(ws, 'gpu_requests', '*.json'))):
@@ -97,7 +101,7 @@ def scan(conf, ws, user, thread):
             with open(f) as fh: req = json.load(fh)
         except (OSError, ValueError): req = None
         j = {'id': jid, 'thread': thread, 'user': user, 'name': name, 'month': month(), 'created': int(time.time()), 'task_id': None, 'actual_cny': None}
-        bad = ['the request is not a JSON object'] if not isinstance(req, dict) else validate(req, ws, g)
+        bad = ['the request is not a JSON object'] if not isinstance(req, dict) else validate(req, ws, g, roots)
         if bad:
             j.update(est_cny=None, budget_cny=0, state='invalid', note='; '.join(bad), basis='')
         else:

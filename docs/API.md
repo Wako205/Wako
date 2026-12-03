@@ -17,11 +17,12 @@ Every call is `POST` with a JSON body `{action, token, ...}` (sent as `text/plai
 | `status` | `jobId` | `state, progress, result...` (poll until `state` is `done` or `error`) |
 | `chat_start` | `messages, convId, preset` | `jobId, convId` |
 | `chat_run` | `jobId` | job state |
-| `sim_send` | `text, threadId` (omit for a new conversation), `base` (new conversation only: a project of `library`, or `project/runs/run`) | `thread, worker` (time the simulation computer was last seen) |
-| `sim_get` | `threadId` | `thread` (`id, title, state` pending, running or idle, `progress, messages, gpu, usd, folder`), `worker` |
-| `sim_list` | `all` (administrators: every account) | `threads` (`id, username, title, state, updated, base`), `worker`, `library` (`name, runs`: the projects of the simulation folder) |
-| `sim_file` | `threadId, id` (a figure of a reply) | `data` (base64), `type` |
-| `sim_admin` (administrators) | - | `worker, users, approvals` (GPU requests that wait), `deciding` |
+| `sim_send` | `text`, and `threadId`, or `project` (a project of `sim_list`; continues the account's conversation of it), or `newProject` (a new folder name) | `thread, worker, host` |
+| `sim_get` | `threadId` | `thread` (`id, project, title, state` pending, running or idle, `progress, messages, gpu, usd, archived`), `worker, host` |
+| `sim_list` | - | `projects` (`name, title, overall, progress, updated, summary, owner, write, pending`), `threads` (`id, project, title, state, updated`), `briefing`, `worker` (time the simulation computer was last seen), `host` |
+| `sim_summary` | `project`, or `briefing: true` | `html` (the project's PROJECT_SUMMARY.html, or ALL_PROJECTS_BRIEFING.html; null when there is none), `updated` |
+| `sim_file` | `threadId, id` (a figure or page of a reply) | `data` (base64), `type` |
+| `sim_admin` (administrators) | - | `worker, host, users, approvals` (GPU requests that wait), `deciding` |
 | `sim_approve` (administrators) | `id, approve` | - |
 
 ## Audio (PDF to speech)
@@ -54,6 +55,6 @@ Voices: Google Chirp 3 HD names (`Charon`, `Kore`, ...) or Microsoft Azure voice
 
 Spending: Google speech is capped by the server at 1,030k characters per month (Google's free tier is 1,000k); Microsoft speech uses the free F0 tier (500k a month) first; text that does not fit goes to the paid trial resource (S0, 12,000k in total) while it is valid. `audio_preview` also counts. Tests must never call the real backend.
 
-Simulation (see `docs/SIM_SERVICE.md`): login also returns `sim` (the account may use the Simulation tab). A message of `thread.messages` is `{ role, text, at }`; a reply (`role: 'assistant'`) may carry `files` (`name, id`: figures, fetched with `sim_file`), `outputs` (`name, bytes`: other files kept in Drive), `seconds`, `usd`, `error`. `thread.gpu` lists the GPU requests of the conversation: `name, est_cny, budget_cny, state` (`dry_run`, `needs_approval`, `rejected`, `invalid`, later `submitted`, `running`, `done`, `failed`), `note`. The worker on the simulation computer uses `sim_claim`, `sim_progress`, `sim_report` and `sim_gpu`, authenticated by a secret instead of a token; the page never calls them.
+Simulation (see `docs/SIM_SERVICE.md`; only the accounts in `SIM_ACCOUNTS`): login also returns `sim`. A message of `thread.messages` is `{ role, text, at }`; a reply (`role: 'assistant'`) may carry `files` (`name, id`: PNG figures and HTML pages, fetched with `sim_file`), `outputs` (`name, bytes`: other files kept in Drive), `seconds`, `usd`, `error`. `thread.gpu` lists the GPU requests of the conversation: `name, est_cny, budget_cny, state` (`dry_run`, `needs_approval`, `rejected`, `invalid`, later `submitted`, `running`, `done`, `failed`), `note`. The worker on the simulation computer uses `sim_claim` (with `library` and `host`), `sim_progress`, `sim_report` and `sim_gpu`, authenticated by a secret instead of a token; the page never calls them.
 
 Audio language: `audio_start` in paper mode accepts `target` (`en`, `zh-Hans` or `ja`): Claude then writes the listening script in that language. In book mode the page translates the selected chapters itself (`translate`, `translate_revise`) and sends only those chapters, already translated.

@@ -147,21 +147,80 @@ class Case(unittest.TestCase):
         self.assertEqual({j['name']: j['state'] for j in g['jobs']}, {'outside': 'invalid', 'free': 'invalid', 'broken': 'invalid'})
         self.assertEqual(gpu.committed(gpu.load(self.conf)), 0)
 
-    def test_library_index_and_starting_point(self):
-        for d in ('JPCM/runs/L2_param', 'JPCM/runs/V1_single', 'JPCM/code', 'Coherent', '_service/threads', '.hidden'):
-            os.makedirs(os.path.join(self.root, d))
+    def make_library(self):
+        """Two projects as in mumax_Sim_KM, with a summary and the all-projects briefing."""
+        summ = ('<html><head><title>JPCM_Review_Sims: project summary (2026-12-03)</title></head><body><h1>JPCM</h1>'
+                '<h2>Timeline and status</h2><h3>CPU items: 9 of 9 = 100 %</h3><img src="data:image/png;base64,AAAA">'
+                '<h3>Required GPU items: 3 of 5 = 60 %</h3><h3>Decisions</h3><h2>Results</h2></body></html>')
+        for d in ('JPCM_Review_Sims/runs/L2_param', 'CoherentPhonon_Series', '_service/threads', '.hidden', 'x y'):
+            os.makedirs(os.path.join(self.root, d), exist_ok=True)
+        open(os.path.join(self.root, 'JPCM_Review_Sims', 'PROJECT_SUMMARY.html'), 'w').write(summ)
+        open(os.path.join(self.root, 'JPCM_Review_Sims', 'session-notes.md'), 'w').write('# Session Notes\n')
+        open(os.path.join(self.root, 'ALL_PROJECTS_BRIEFING.html'), 'w').write(
+            '<h2>1. JPCM_Review_Sims: 78 %</h2><h2>2. CoherentPhonon_Series: 75 % before submission</h2>')
         open(os.path.join(self.root, 'notes.md'), 'w').close()
-        self.assertEqual(worker.library_index(self.conf), [{'name': 'Coherent', 'runs': []}, {'name': 'JPCM', 'runs': ['L2_param', 'V1_single']}])
-        self.assertEqual(worker.library_base(self.conf, 'JPCM/runs/L2_param'), 'JPCM/runs/L2_param')
-        for bad in ('', '../conf', 'JPCM/../../conf', 'missing', '_service', 'notes.md'): self.assertEqual(worker.library_base(self.conf, bad), '')
-        worker.handle(self.conf, {'threadId': 't9', 'username': 'axel', 'text': 'B = 10 mT', 'sessionId': None, 'base': 'JPCM/runs/L2_param'})
+
+    def test_library_index_reads_projects_progress_and_briefing(self):
+        self.make_library()
+        lib = worker.library_index(self.conf)
+        self.assertEqual([p['name'] for p in lib['projects']], ['CoherentPhonon_Series', 'JPCM_Review_Sims'])
+        j = lib['projects'][1]
+        self.assertEqual((j['title'], j['progress'], j['overall'], j['notes']),
+                         ('JPCM_Review_Sims: project summary (2026-12-03)', ['CPU items: 9 of 9 = 100 %', 'Required GPU items: 3 of 5 = 60 %'], '78 %', True))
+        c = lib['projects'][0]
+        self.assertEqual((c['title'], c['progress'], c['overall'], c['notes']), ('', [], '75 % before submission', False))
+        self.assertGreater(lib['briefing']['updated'], 0)
+
+    def test_a_project_turn_writes_the_project_only_with_permission(self):
+        self.make_library()
+        pdir = os.path.join(self.root, 'JPCM_Review_Sims')
+        worker.handle(self.conf, {'threadId': 't9', 'username': 'axel', 'text': 'Continue', 'sessionId': None, 'project': 'JPCM_Review_Sims', 'write': False})
         call = json.load(open(os.path.join(worker.workspace(self.conf, 'axel', 't9'), '.fake_call.json')))
-        self.assertIn('continues "JPCM/runs/L2_param" of the library', call['argv'][call['argv'].index('-p') + 1])
-        Backend.queue.append(None); Backend.calls.clear()
-        sys.argv.append('--once')
-        try: worker.CONF_DIR = self.confdir; orig = worker.load_conf; worker.load_conf = lambda: self.conf; worker.main()
-        finally: worker.load_conf = orig; sys.argv.remove('--once')
-        self.assertEqual(Backend.calls[0]['library'][1]['runs'], ['L2_param', 'V1_single'])
+        a = call['argv']; fs = json.load(open(a[a.index('--settings') + 1]))['sandbox']['filesystem']
+        self.assertNotIn('allowWrite', fs)                                          # read only: the conversation folder only
+        self.assertIn('[Project "JPCM_Review_Sims" (%s)]' % pdir, a[a.index('-p') + 1])
+        g = a[a.index('--append-system-prompt') + 1]
+        self.assertIn('read only: the project folder is read only for this account', g); self.assertNotIn('{{', g)
+        worker.handle(self.conf, {'threadId': 't1', 'username': 'Wako', 'text': 'Continue', 'sessionId': None, 'project': 'JPCM_Review_Sims', 'write': True, 'admin': True})
+        call = json.load(open(os.path.join(worker.workspace(self.conf, 'Wako', 't1'), '.fake_call.json')))
+        a = call['argv']; fs = json.load(open(a[a.index('--settings') + 1]))['sandbox']['filesystem']
+        self.assertEqual(fs['allowWrite'], [pdir, os.path.join(self.root, 'session-notes.md'), os.path.join(self.root, 'ALL_PROJECTS_BRIEFING.html')])
+        self.assertEqual(os.path.realpath(call['cwd']), os.path.realpath(worker.workspace(self.conf, 'Wako', 't1')))   # never the project folder
+        self.assertIn('write: you work directly in the project folder', a[a.index('--append-system-prompt') + 1])
+
+    def test_a_new_project_folder_is_created_only_for_its_owner(self):
+        r = self.turn(thread='t2', user='axel', text='Start')                        # no project: plain conversation
+        self.assertFalse(r['error'])
+        worker.handle(self.conf, {'threadId': 't3', 'username': 'axel', 'text': 'Plan it', 'sessionId': None, 'project': 'Nanotube_SW'})
+        r = [c for c in Backend.calls if c['action'] == 'sim_report'][-1]
+        self.assertTrue(r['error']); self.assertIn('was not found', r['reply'])
+        self.assertFalse(os.path.exists(os.path.join(self.root, 'Nanotube_SW')))
+        worker.handle(self.conf, {'threadId': 't3', 'username': 'axel', 'text': 'Plan it', 'sessionId': None, 'project': 'Nanotube_SW', 'create': True, 'write': True})
+        notes = open(os.path.join(self.root, 'Nanotube_SW', 'session-notes.md')).read()
+        self.assertIn('## Current state', notes); self.assertIn('created through the Wako205 simulation platform by the account "axel"', notes)
+        call = json.load(open(os.path.join(worker.workspace(self.conf, 'axel', 't3'), '.fake_call.json')))
+        self.assertIn('created for this conversation', call['argv'][call['argv'].index('-p') + 1])
+        for bad in ('../conf', 'a', '_service', 'x y', 'Nanotube_SW/runs'):
+            self.assertEqual(worker.project_dir(self.conf, bad), '')
+        worker.handle(self.conf, {'threadId': 't4', 'username': 'axel', 'text': 'x', 'sessionId': None, 'project': '../conf', 'create': True})
+        self.assertIn('is not valid', [c for c in Backend.calls if c['action'] == 'sim_report'][-1]['reply'])
+
+    def test_gpu_request_with_files_in_the_project_folder(self):
+        self.make_library()
+        pdir = os.path.join(self.root, 'JPCM_Review_Sims'); ws = worker.workspace(self.conf, 'Wako', 't1')
+        os.makedirs(os.path.join(pdir, 'runs', 'X'), exist_ok=True); open(os.path.join(pdir, 'runs', 'X', 'run.sh'), 'w').write('echo')
+        json.dump({'files': ['runs/X/run.sh'], 'command': 'bash runs/X/run.sh', 'est_cny': 4.6, 'basis': 'cells x steps x measured ms'},
+                  open(os.path.join(ws, 'gpu_requests', 'x.json'), 'w'))
+        self.assertEqual(gpu.scan(self.conf, ws, 'Wako', 't1', [pdir, ws])['jobs'][0]['state'], 'dry_run')
+        json.dump({'files': ['runs/X/run.sh'], 'command': 'bash runs/X/run.sh', 'est_cny': 4.6, 'basis': 'cells x steps x measured ms'},
+                  open(os.path.join(ws, 'gpu_requests', 'y.json'), 'w'))
+        self.assertEqual(gpu.scan(self.conf, ws, 'Wako', 't1', [ws])['jobs'][1]['state'], 'invalid')   # read only: not from the project
+
+    def test_pages_in_the_show_folder_are_sent(self):
+        ws = worker.workspace(self.conf, 'axel', 't1')
+        open(os.path.join(ws, 'out', 'prerun_v1.html'), 'w').write('<html>prerun</html>')
+        r = self.turn()
+        self.assertEqual(sorted(f['name'] for f in r['files']), ['out/prerun_v1.html', 'out/spectrum.png'])
 
     def test_folder_names(self):
         self.assertEqual(worker.safe_name('user_1-a'), 'user_1-a')
