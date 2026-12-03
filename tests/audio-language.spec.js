@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { test, expect, login } = require('./support/backend');
+const { makePaperPdf } = require('./support/media');
 
 const CHINESE = { name: '大明故事.txt', mimeType: 'text/plain', buffer: fs.readFileSync(path.join(__dirname, 'fixtures', 'gb18030-book.txt')) };
 const english = () => {
@@ -91,4 +92,28 @@ test('the audio language in Chinese', async ({ page, backend }) => {
   await page.click('#tabAudio');
   await expect(page.locator('label[for="alang"]')).toHaveText('音频语言');
   await expect(page.locator('#alang option').first()).toHaveText('与文档相同');
+});
+
+test('a paper with another audio language: the server writes the script in it, and an older server is reported', async ({ page, backend }) => {
+  await login(page);
+  await page.click('#tabAudio');
+  const pdf = { name: 'paper.pdf', mimeType: 'application/pdf', buffer: await makePaperPdf() };
+  await page.setInputFiles('#apdf', pdf);
+  await expect(page.locator('#kindLine')).toContainText('Detected: scientific paper.');
+  await page.selectOption('#alang', 'en');
+  await expect(page.locator('#alangNote')).toHaveText('The document is already in this language: nothing is translated.');
+  await page.selectOption('#alang', 'ja');
+  await expect(page.locator('#alangNote')).toHaveText('Claude writes the listening script in this language.');
+  await expect(page.locator('#alangReviseRow')).toBeHidden();
+  await page.click('#audioBtn');                                                  // a server from before the option: no 'target' in its reply
+  await expect(page.locator('#audioStatus')).toContainText('the server does not offer another audio language for papers yet');
+  expect(backend.callsOf('audio_start')[0]).toMatchObject({ kind: 'paper', target: 'ja' });
+  expect(backend.callsOf('translate')).toHaveLength(0);
+  backend.on('audio_start', (b) => ({ id: 'new2', jobId: 'job-new2', target: b.target }));
+  await page.setInputFiles('#apdf', pdf);
+  await expect(page.locator('#kindLine')).toContainText('Detected: scientific paper.');
+  await page.click('#audioBtn');
+  await expect(page.locator('#audioStatus')).toContainText('Started.');
+  await expect(page.locator('#audioStatus')).not.toContainText('does not offer');
+  expect(backend.callsOf('audio_start')[1].target).toBe('ja');
 });

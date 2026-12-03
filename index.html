@@ -1685,6 +1685,8 @@ $('audioBtn').onclick = async () => {
     let started;
     try { started = await api(payload); }
     catch (e) { if (/failed to fetch|load failed|network/i.test(e.message)) throw new Error('Upload failed (' + mb.toFixed(1) + ' MB). Check the connection, or select fewer chapters, and try again.'); throw e; }
+    // A server that does not know the audio language of papers yet ignores it: say so instead of promising a translation.
+    if (payload.target && started.target !== payload.target) translatedNote = ' This conversion is read in the language of the document: the server does not offer another audio language for papers yet.';
     // The original PDF is stored in Drive in 4 MB pieces, so its size is not limited by the request size.
     let saved = true;
     try { await uploadPdf(started.id, f.name, bytes, (p) => setStatus(st, 'Conversion started. Saving the original PDF to Drive: ' + p + '%')); }
