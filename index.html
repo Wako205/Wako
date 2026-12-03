@@ -66,7 +66,7 @@
   .tabs button.active { color:var(--accent); border-bottom-color:var(--accent); font-weight:600; }
 
   /* chat */
-  #chatView { display:flex; flex-direction:column; flex:1; min-height: 60vh; }
+  #chatView, #simView { display:flex; flex-direction:column; flex:1; min-height: 60vh; }
   #langBtn { white-space:nowrap; }
   #langBtn span { opacity:.55; padding:0 2px; }
   #langBtn span.on { opacity:1; font-weight:700; text-decoration:underline; text-underline-offset:3px; }
@@ -105,6 +105,9 @@
   .md table { border-collapse:collapse; margin:8px 0; font-size:14px; } .md th,.md td { border:1px solid var(--line); padding:4px 8px; }
   .md blockquote { border-left:3px solid var(--line); margin:8px 0; padding-left:10px; color:var(--muted); }
   .composer { border-top:1px solid var(--line); padding-top:12px; margin-top:8px; }
+  #simMessages { flex:1; overflow-y:auto; padding: 4px 2px; min-height:120px; }
+  .simfig { display:block; max-width:100%; margin-top:8px; border-radius:8px; border:1px solid var(--line); background:#fff; }
+  table.adm td.wrap { white-space:normal; text-align:left; min-width:180px; }
   .attach { display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:13px; color:var(--muted); margin-bottom:8px; }
   .attach .chipfile { background:var(--soft); border:1px solid var(--line); border-radius:999px; padding:3px 10px; display:inline-flex; gap:8px; align-items:center; }
   .attach .chipfile b { font-weight:600; color:var(--ink); }
@@ -295,7 +298,8 @@
       <button id="tabLib" class="active">My library</button>
       <button id="tabAudio" title="PDF to audio" data-short="Convert">PDF to audio</button>
       <button id="tabChat">Chat</button>
-      <button id="tabTrans">Translate</button>
+      <button id="tabTrans" title="AI-enhanced translate" data-short="Translate">AI-enhanced translate</button>
+      <button id="tabSim" class="hidden" hidden title="Simulation" data-short="Sim">Simulation</button>
       <button id="tabAdmin" class="hidden" hidden>Admin</button>
     </div>
 
@@ -330,6 +334,25 @@
       </div>
     </section>
 
+    <!-- Simulation: a chat with the agent on the administrator's computer (accounts the administrator enabled) -->
+    <section id="simView" class="hidden">
+      <div class="row" style="margin-bottom:8px">
+        <select id="simThreads" aria-label="Conversation" style="flex:1;min-width:0"></select>
+        <button class="ghost small" id="simNew">New simulation</button>
+      </div>
+      <p class="status" id="simWorker"></p>
+      <div id="simMessages"></div>
+      <div class="admwrap"><table class="adm" id="simGpu"></table></div>
+      <div class="composer">
+        <textarea id="simPrompt" placeholder="Describe the simulation: geometry, material, field, what to measure. Or name a run of the library to continue. Enter to send, Shift+Enter for a new line."></textarea>
+        <div class="row" style="margin-top:8px">
+          <button data-net="1" id="simSend">Send</button>
+          <span class="status" id="simStatus"></span>
+        </div>
+        <div class="notice" style="margin-top:10px">Requests run on the administrator's computer: CPU models there, GPU jobs on a cloud GPU. A GPU budget above 30 CNY in one conversation waits for the administrator's approval. Scripts and results are kept in the administrator's Google Drive. A reply takes 1 to 25 min; you may close this page and come back.</div>
+      </div>
+    </section>
+
     <!-- Admin: accounts, logins and usage (only for administrators) -->
     <section id="adminView" class="hidden">
       <div class="card">
@@ -338,6 +361,11 @@
         <div class="admwrap"><table class="adm" id="adminTable"></table></div>
         <p class="status" id="adminPools"></p>
         <p class="status">Logins are counted from 14 Oct 2026. "Last active" is the last request to the server (updated at most every 10 minutes); for earlier activity see "Last file".</p>
+      </div>
+      <div class="card" id="simAdminCard">
+        <h2 style="margin:0">Simulation service</h2>
+        <p class="status" id="simAdminStatus"></p>
+        <div class="admwrap"><table class="adm" id="simApprovals"></table></div>
       </div>
     </section>
 
@@ -541,6 +569,7 @@ function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return n
 function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
 function setStatus(el, msg, isErr) { el.textContent = msg || ''; el.classList.toggle('err', !!isErr); }
 /** New element; text is set as textContent, never parsed as HTML. */
+const sim = { id: null, thread: null, list: [], timer: null, imgs: {}, shown: '', since: 0 };   // Simulation tab
 function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
 function b64(bytes) {
   let s = '';
@@ -644,6 +673,7 @@ function showApp() {
   $('who').classList.remove('hidden'); $('brand').textContent = username + '@Wako205';
   const admin = lsGet('mp_admin_' + username) === '1';
   $('tabAdmin').hidden = !admin; $('tabAdmin').classList.toggle('hidden', !admin);
+  simTab();
   renderChat();
   loadMusicPrefs();
   libFirst = true; libFetchedAt = 0;
@@ -672,6 +702,7 @@ function logout() {
   clearTimeout(libTimer); libItems = []; sharedItems = []; $('library').textContent = ''; $('libUsage').textContent = ''; $('usageCard').classList.add('hidden'); $('usageCard').parentElement.classList.add('nousage');
   $('sharedLib').textContent = ''; $('sharedCard').classList.add('hidden');
   chat = { convId: null, messages: [] }; pendingDoc = null; currentFile = null; store('mp_chat', null);
+  simReset();
   Object.keys(fileOutputs).forEach((k) => delete fileOutputs[k]);
   ['file', 'apdf', 'prompt'].forEach((id) => { $(id).value = ''; });
   bookData = null; docKind = null; renderKind(); renderBookPanel(); renderAttach();
@@ -689,7 +720,7 @@ $('loginBtn').onclick = async () => {
     if ($('keepLogin').checked) { lsSet('mp_token_keep', JSON.stringify({ token, user: username })); store('mp_token', null); store('mp_user', null); }
     else { forgetKeptSession(); store('mp_token', token); store('mp_user', username); }
     $('keepLogin').checked = false;
-    lsSet('mp_admin_' + username, d.admin ? '1' : '0');
+    lsSet('mp_admin_' + username, d.admin ? '1' : '0'); lsSet('mp_sim_' + username, d.sim ? '1' : '0');
     lsSet('mp_last_user', username); offlineMode = false;
     $('pass').value = ''; setStatus(st, '');
     await offLoadIndex(); showApp(); renderNet(); flushOutbox();
@@ -702,6 +733,7 @@ $('logoutBtn').onclick = logout;
 $('tabChat').onclick = () => switchTab('chat');
 $('tabTrans').onclick = () => switchTab('trans');
 $('tabAdmin').onclick = () => switchTab('admin');
+$('tabSim').onclick = () => switchTab('sim');
 $('tabAudio').onclick = () => switchTab('audio');
 $('tabLib').onclick = () => switchTab('lib');
 $('libRefresh').onclick = async () => {
@@ -726,7 +758,7 @@ function tabLabels() {
 if (narrowTabs) { if (narrowTabs.addEventListener) narrowTabs.addEventListener('change', tabLabels); else narrowTabs.addListener(tabLabels); }
 tabLabels();
 function switchTab(t) {
-  [['chat', 'tabChat', 'chatView'], ['lib', 'tabLib', 'libView'], ['audio', 'tabAudio', 'audioView'], ['trans', 'tabTrans', 'transView'], ['admin', 'tabAdmin', 'adminView']].forEach(([k, tab, view]) => {
+  [['chat', 'tabChat', 'chatView'], ['lib', 'tabLib', 'libView'], ['audio', 'tabAudio', 'audioView'], ['trans', 'tabTrans', 'transView'], ['sim', 'tabSim', 'simView'], ['admin', 'tabAdmin', 'adminView']].forEach(([k, tab, view]) => {
     $(tab).classList.toggle('active', t === k); $(view).classList.toggle('hidden', t !== k);
   });
   if ((t === 'audio' || t === 'lib') && (token || offlineMode)) {
@@ -734,7 +766,8 @@ function switchTab(t) {
     else loadLibrary();
   } else clearTimeout(libTimer);
   if (t === 'trans' && token) trLoadUsage();
-  if (t === 'admin' && token) loadAdmin();
+  if (t === 'admin' && token) { loadAdmin(); loadSimAdmin(); }
+  if (t === 'sim' && token) simShow(); else clearTimeout(sim.timer);
   renderNet();
 }
 
@@ -3989,7 +4022,188 @@ async function loadAdmin() {
     setStatus(st, d.users.length + ' accounts · updated ' + new Date(d.at).toLocaleTimeString());
   } catch (e) { setStatus(st, e.message, true); }
 }
-$('adminRefresh').onclick = loadAdmin;
+$('adminRefresh').onclick = () => { loadAdmin(); loadSimAdmin(); };
+
+// ---------------------------------------------------------------------------
+// Simulation: a chat with the agent that runs on the administrator's computer (docs/SIM_SERVICE.md).
+// A conversation lives on the server; this page sends messages (sim_send) and polls for the reply (sim_get).
+// ---------------------------------------------------------------------------
+const SIM_GPU_STATE = { dry_run: 'Accepted (test mode, nothing submitted)', needs_approval: 'Waiting for approval', rejected: 'Rejected',
+                        invalid: 'Not accepted', submitted: 'Submitted', running: 'Running', done: 'Done', failed: 'Failed' };
+/** The tab is shown to accounts the administrator enabled. A session from before the tab existed asks the server once. */
+function simTab() {
+  const flag = lsGet('mp_sim_' + username);
+  const show = (on) => { $('tabSim').hidden = !on; $('tabSim').classList.toggle('hidden', !on); };
+  show(flag === '1');
+  if (flag == null && token && isOnline()) {
+    const user = username;
+    api({ action: 'sim_list', token }).then(() => '1', (e) => (/not enabled/.test(e.message) ? '0' : null))
+      .then((v) => { if (v) { lsSet('mp_sim_' + user, v); if (username === user) show(v === '1'); } });
+  }
+}
+function simReset() {
+  clearTimeout(sim.timer);
+  Object.values(sim.imgs).forEach((u) => { if (typeof u === 'string') URL.revokeObjectURL(u); });
+  sim.id = null; sim.thread = null; sim.list = []; sim.imgs = {}; sim.shown = ''; sim.since = 0;
+  ['simMessages', 'simGpu', 'simThreads', 'simApprovals'].forEach((id) => { $(id).textContent = ''; });
+  $('simPrompt').value = '';
+  ['simStatus', 'simWorker', 'simAdminStatus'].forEach((id) => setStatus($(id), ''));
+  $('tabSim').hidden = true; $('tabSim').classList.add('hidden');
+}
+function simBusy() { return !!sim.thread && (sim.thread.state === 'pending' || sim.thread.state === 'running'); }
+function simOnline(seen) { return !!seen && Date.now() - seen < 120000; }
+function simWorkerLine(seen) {
+  const s = $('simWorker');
+  if (!seen) setStatus(s, 'The simulation computer has not connected yet. Messages wait until it does.', true);
+  else if (!simOnline(seen)) setStatus(s, 'The simulation computer is offline. Messages wait until it is back.', true);
+  else setStatus(s, 'The simulation computer is online.');
+}
+/** A figure of a reply: fetched once per session and kept as an object URL. */
+function simFigure(threadId, f) {
+  const img = el('img', 'simfig'); img.alt = f.name; img.dataset.noi18n = '1';
+  const have = sim.imgs[f.id];
+  if (typeof have === 'string') { img.src = have; return img; }
+  const p = have || (sim.imgs[f.id] = api({ action: 'sim_file', token, threadId, id: f.id }, 120000).then((d) => {
+    const url = URL.createObjectURL(new Blob([unb64(d.data)], { type: d.type || 'image/png' }));
+    sim.imgs[f.id] = url; return url;
+  }));
+  p.then((url) => { img.src = url; }, () => { delete sim.imgs[f.id]; img.alt = f.name + ' (not loaded)'; });
+  return img;
+}
+function simRender() {
+  const t = sim.thread, box = $('simMessages');
+  const key = t ? [t.id, t.messages.length, t.state, t.progress, (t.gpu || []).map((g) => g.name + g.state).join()].join('|') : 'none';
+  if (simBusy()) setStatus($('simStatus'), t.state === 'pending' ? 'Queued...' : (t.progress || 'Working') + '...');
+  else if (!$('simStatus').classList.contains('err')) setStatus($('simStatus'), '');
+  if (key === sim.shown) return;
+  sim.shown = key; box.textContent = '';
+  if (!t) box.appendChild(el('div', 'notice', 'Describe a new simulation, or name a run of the library to continue. Each conversation keeps its own folder of scripts and results.'));
+  else t.messages.forEach((m) => {
+    const row = el('div', 'msg ' + (m.role === 'user' ? 'user' : 'assistant')), b = el('div', 'bubble');
+    if (m.role === 'user') { b.dataset.noi18n = '1'; b.textContent = m.text; }
+    else {
+      const md = renderMarkdown(m.text); md.dataset.noi18n = '1'; b.appendChild(md);
+      (m.files || []).forEach((f) => b.appendChild(simFigure(t.id, f)));
+      if (m.outputs && m.outputs.length) {
+        const o = el('div', 'meta'); o.style.flexWrap = 'wrap'; o.appendChild(el('span', null, 'Files in Google Drive:'));
+        const names = el('span', null, m.outputs.map((x) => x.name).join(', ')); names.dataset.noi18n = '1'; o.appendChild(names); b.appendChild(o);
+      }
+      const meta = el('div', 'meta');
+      if (m.seconds) { const d = el('span', null, m.seconds >= 60 ? Math.floor(m.seconds / 60) + ' min ' + (m.seconds % 60) + ' s' : m.seconds + ' s'); d.dataset.noi18n = '1'; meta.appendChild(d); }
+      if (m.usd) meta.appendChild(el('span', null, '$' + m.usd.toFixed(3)));
+      if (m.error) meta.appendChild(el('span', null, 'This turn ended with an error.'));
+      if (meta.childNodes.length) b.appendChild(meta);
+    }
+    row.appendChild(b); box.appendChild(row);
+  });
+  const tb = $('simGpu'); tb.textContent = '';
+  const g = (t && t.gpu) || [];
+  if (g.length) {
+    const head = el('tr'); ['GPU job', 'Estimate', 'Budget', 'State'].forEach((h) => head.appendChild(el('th', null, h))); tb.appendChild(head);
+    g.forEach((j) => {
+      const r = el('tr'), n = el('td', null, j.name); n.dataset.noi18n = '1'; r.appendChild(n);
+      r.appendChild(el('td', null, j.est_cny != null ? j.est_cny.toFixed(2) + ' CNY' : ''));
+      r.appendChild(el('td', null, j.budget_cny ? j.budget_cny.toFixed(2) + ' CNY' : ''));
+      const s = el('td', 'wrap', SIM_GPU_STATE[j.state] || j.state);
+      if (j.note) { const sub = el('span', 'sub', j.note); sub.dataset.noi18n = '1'; s.appendChild(sub); }
+      r.appendChild(s); tb.appendChild(r);
+    });
+  }
+  box.scrollTop = box.scrollHeight;
+}
+function simRenderList() {
+  const sel = $('simThreads'); sel.textContent = '';
+  const o0 = el('option', null, 'New simulation'); o0.value = ''; sel.appendChild(o0);
+  sim.list.forEach((x) => {
+    const o = el('option', null, (x.username && x.username !== username ? x.username + ': ' : '') + x.title); o.value = x.id; o.dataset.noi18n = '1'; sel.appendChild(o);
+  });
+  sel.value = sim.id || '';
+}
+/** The tab was opened: the list of conversations, and the open one again (its turn may have finished meanwhile). */
+async function simShow() {
+  simRender();
+  try {
+    const d = await api({ action: 'sim_list', token, all: lsGet('mp_admin_' + username) === '1' }, 60000);
+    sim.list = d.threads; simRenderList(); simWorkerLine(d.worker);
+    if (sim.id) await simOpen(sim.id);
+  } catch (e) { setStatus($('simStatus'), e.message, true); }
+}
+async function simOpen(id) {
+  clearTimeout(sim.timer); sim.id = id || null; sim.since = 0; setStatus($('simStatus'), '');
+  if (!id) { sim.thread = null; simRender(); return; }
+  try {
+    const d = await api({ action: 'sim_get', token, threadId: id }, 60000);
+    if (sim.id !== id) return;
+    sim.thread = d.thread; simWorkerLine(d.worker); simRender(); simPoll();
+  } catch (e) { setStatus($('simStatus'), e.message, true); }
+}
+/** While a turn is queued or running: every 5 s, every 10 s after two minutes; not while the page is hidden. */
+function simPoll() {
+  clearTimeout(sim.timer);
+  if (!simBusy() || $('simView').classList.contains('hidden')) { sim.since = 0; return; }
+  if (!sim.since) sim.since = Date.now();
+  sim.timer = setTimeout(async () => {
+    const id = sim.id;
+    if (!document.hidden && token) {
+      try {
+        const d = await api({ action: 'sim_get', token, threadId: id }, 60000);
+        if (sim.id === id) { sim.thread = d.thread; simWorkerLine(d.worker); simRender(); }
+      } catch (e) {}
+    }
+    simPoll();
+  }, Date.now() - sim.since > 120000 ? 10000 : 5000);
+}
+async function simSendMessage() {
+  const text = $('simPrompt').value.trim();
+  if (!text || !token) return;
+  const st = $('simStatus'); $('simSend').disabled = true; setStatus(st, 'Sending...');
+  try {
+    const d = await api({ action: 'sim_send', token, threadId: sim.id || undefined, text }, 60000);
+    $('simPrompt').value = ''; setStatus(st, '');
+    if (!sim.id) sim.list.unshift({ id: d.thread.id, username: d.thread.username, title: d.thread.title });
+    sim.id = d.thread.id; sim.thread = d.thread; simRenderList(); simWorkerLine(d.worker); simRender(); simPoll();
+  } catch (e) { setStatus(st, e.message, true); }
+  $('simSend').disabled = false;
+}
+$('simSend').onclick = simSendMessage;
+$('simPrompt').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); simSendMessage(); } });
+$('simNew').onclick = () => { simOpen(null); $('simThreads').value = ''; $('simPrompt').focus(); };
+$('simThreads').onchange = () => simOpen($('simThreads').value);
+
+/** Admin: whether the simulation computer is connected, and the GPU requests that wait for approval. */
+async function loadSimAdmin() {
+  const st = $('simAdminStatus'), tb = $('simApprovals');
+  try {
+    const d = await api({ action: 'sim_admin', token }, 60000);
+    tb.textContent = '';
+    setStatus(st, simOnline(d.worker) ? 'The simulation computer is online.' : 'The simulation computer is offline.', !simOnline(d.worker));
+    st.appendChild(el('span', null, ' Accounts enabled besides administrators: '));
+    const u = el('span', null, d.users || '-'); u.dataset.noi18n = '1'; st.appendChild(u);
+    if (!d.approvals.length) {
+      const r = el('tr'); r.appendChild(el('td', 'wrap', d.deciding ? 'A decision is being applied by the simulation computer.' : 'No GPU request is waiting for approval.')); tb.appendChild(r);
+      return;
+    }
+    const head = el('tr'); ['Account', 'Conversation', 'GPU job', 'Estimate', 'Budget', 'Basis', ''].forEach((h) => head.appendChild(el('th', null, h))); tb.appendChild(head);
+    d.approvals.forEach((a) => {
+      const r = el('tr');
+      [[a.username], [a.title, 'wrap'], [a.name], [a.est_cny.toFixed(2) + ' CNY'], [a.budget_cny.toFixed(2) + ' CNY'], [a.basis + (a.note ? ' ' + a.note : ''), 'wrap']].forEach(([v, cls], i) => {
+        const c = el('td', cls || null, v); if (i < 3 || i === 5) c.dataset.noi18n = '1'; r.appendChild(c);
+      });
+      const act = el('td'), ok = el('button', 'small', 'Approve'), no = el('button', 'ghost small', 'Reject');
+      let armed = 0;                                   // approval commits money: a second click within 6 s confirms it
+      ok.onclick = () => {
+        if (Date.now() - armed > 6000) { armed = Date.now(); ok.textContent = 'Confirm ' + a.budget_cny.toFixed(2) + ' CNY'; return; }
+        simDecide(a.id, true);
+      };
+      no.onclick = () => simDecide(a.id, false);
+      act.appendChild(ok); act.appendChild(document.createTextNode(' ')); act.appendChild(no); r.appendChild(act); tb.appendChild(r);
+    });
+  } catch (e) { setStatus(st, e.message, true); }
+}
+async function simDecide(id, approve) {
+  try { await api({ action: 'sim_approve', token, id, approve }, 60000); } catch (e) { setStatus($('simAdminStatus'), e.message, true); return; }
+  loadSimAdmin();
+}
 
 // ---------------------------------------------------------------------------
 // 14. Chat
@@ -4320,6 +4534,22 @@ offLoadIndex().then(renderNet);
     'Log in': '登录', 'Log out': '退出登录', 'Stay logged in on this device': '在此设备上保持登录',
     'For your own device only. The session still ends after 24 hours.': '仅限自己的设备。登录状态仍会在 24 小时后结束。', 'Username': '用户名', 'Password': '密码', 'Listen offline': '离线收听',
     'My library': '我的书库', 'PDF to audio': 'PDF 转音频', 'Chat': '对话', 'Translate': '翻译',
+    // Simulation
+    'AI-enhanced translate': 'AI 增强翻译',
+    'Simulation': '仿真', 'Sim': '仿真', 'New simulation': '新仿真', 'Conversation': '会话', 'Simulation service': '仿真服务',
+    'Describe the simulation: geometry, material, field, what to measure. Or name a run of the library to continue. Enter to send, Shift+Enter for a new line.': '描述要做的仿真：几何、材料、磁场、要测量的量；或者写出要继续的已有运行。Enter 发送，Shift+Enter 换行。',
+    "Requests run on the administrator's computer: CPU models there, GPU jobs on a cloud GPU. A GPU budget above 30 CNY in one conversation waits for the administrator's approval. Scripts and results are kept in the administrator's Google Drive. A reply takes 1 to 25 min; you may close this page and come back.": '请求在管理员的电脑上运行：CPU 模型直接在该电脑上算，GPU 任务提交到云端 GPU。一个会话的 GPU 预算超过 30 CNY 时，需要管理员批准。脚本和结果保存在管理员的 Google Drive。一次回复需要 1 到 25 分钟，可以关闭页面稍后再来。',
+    'Describe a new simulation, or name a run of the library to continue. Each conversation keeps its own folder of scripts and results.': '描述一个新仿真，或者写出要继续的已有运行。每个会话有自己的文件夹，保存脚本和结果。',
+    'The simulation computer is online.': '仿真电脑在线。', 'The simulation computer is offline.': '仿真电脑离线。',
+    'The simulation computer is offline. Messages wait until it is back.': '仿真电脑离线。消息会等到它恢复后处理。',
+    'The simulation computer has not connected yet. Messages wait until it does.': '仿真电脑尚未连接。消息会等到它连接后处理。',
+    'Files in Google Drive:': 'Google Drive 中的文件：', 'This turn ended with an error.': '本轮以错误结束。',
+    'Queued...': '排队中...', 'Working...': '运行中...', 'Sending...': '发送中...',
+    'GPU job': 'GPU 任务', 'Estimate': '估算', 'Budget': '预算', 'State': '状态', 'Basis': '依据', 'Approve': '批准', 'Reject': '拒绝',
+    'Accepted (test mode, nothing submitted)': '已接受（测试模式，未提交）', 'Waiting for approval': '等待批准', 'Rejected': '已拒绝', 'Not accepted': '未接受',
+    'Submitted': '已提交', 'Running': '运行中', 'Done': '完成', 'Failed': '失败',
+    'Accounts enabled besides administrators:': '除管理员外已开通的账号：',
+    'No GPU request is waiting for approval.': '没有等待批准的 GPU 请求。', 'A decision is being applied by the simulation computer.': '仿真电脑正在执行刚才的决定。',
     'Color theme': '颜色主题', 'Eye care': '护眼', 'Day': '白天', 'Night': '黑夜', 'Warm paper tones, less blue light': '暖色纸张，减少蓝光', 'White background': '白色背景', 'Dark background': '黑色背景',
     'Background music': '背景音乐', 'Background music (lofi by Holizna, CC0)': '背景音乐（Holizna 的 lofi，CC0）',
     'Play music': '播放音乐', 'Pause music': '暂停音乐', 'Play or pause the music': '播放或暂停音乐', 'Preparing the music...': '正在准备音乐...',
@@ -4425,6 +4655,7 @@ offLoadIndex().then(renderNet);
     ['Polishing ', '正在润色 '],
   ];
   const R = [
+    [/^Working, (\d+) min\.\.\.$/, '运行中，$1 分钟...'], [/^Confirm ([\d.]+) CNY$/, '确认 $1 CNY'],
     [/^(\d+(?:\.\d+)?k?) of ([\d,]+k?) characters this month$/, '本月已用 $1 / $2 字符'],
     [/^(\d+)\/(\d+) chapters$/, '$1/$2 章'], [/^(\d+) min$/, '$1 分钟'], [/^(\d+) h (\d+) min$/, '$1 小时 $2 分钟'],
     [/^resume at (.*)$/, '续播于 $1'], [/^(\d+) min ago$/, '$1 分钟前'], [/^(\d+) h ago$/, '$1 小时前'], [/^(\d+) d ago$/, '$1 天前'],

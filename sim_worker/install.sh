@@ -1,0 +1,32 @@
+#!/bin/bash
+# Sets up the simulation worker on the Mac mini. Safe to run again: existing files are kept. It does not start the worker.
+set -e
+CONF="$HOME/.wako_sim"; REPO="$(cd "$(dirname "$0")/.." && pwd)"; PLIST="$HOME/Library/LaunchAgents/com.wako.sim-worker.plist"
+PY="$(command -v python3)"
+mkdir -p "$CONF"; chmod 700 "$CONF"
+if [ ! -s "$CONF/worker_secret" ]; then "$PY" -c "import secrets; print(secrets.token_hex(24))" > "$CONF/worker_secret"; echo "created worker_secret"; fi
+chmod 600 "$CONF/worker_secret"
+if [ ! -s "$CONF/config.json" ]; then
+  URL="$(grep -o "https://script.google.com/macros/s/[A-Za-z0-9_-]*/exec" "$REPO/index.html" | head -1)"
+  printf '{\n "backend_url": "%s"\n}\n' "$URL" > "$CONF/config.json"; echo "created config.json"
+fi
+# The Anthropic API key stays in ~/.zshrc; the agent gets it through this helper and never sees it in its environment.
+cat > "$CONF/keyhelper.sh" <<'KEY'
+#!/bin/zsh
+source ~/.zshrc >/dev/null 2>&1
+printf %s "$ANTHROPIC_API_KEY"
+KEY
+chmod 700 "$CONF/keyhelper.sh"
+mkdir -p "$HOME/Library/LaunchAgents"
+cat > "$PLIST" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.wako.sim-worker</string>
+  <key>ProgramArguments</key><array><string>$PY</string><string>-u</string><string>$REPO/sim_worker/worker.py</string></array>
+  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>$CONF/worker.log</string><key>StandardErrorPath</key><string>$CONF/worker.log</string>
+</dict></plist>
+PL
+echo "ready. worker secret: $CONF/worker_secret (copy it into the Script Property SIM_WORKER_SECRET)"
+echo "start: launchctl load $PLIST   stop: launchctl unload $PLIST   log: $CONF/worker.log"

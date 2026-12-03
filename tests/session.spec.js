@@ -40,7 +40,7 @@ test('an expired token returns to the login form', async ({ page, backend }) => 
 
 test('My library is the first tab and opens after login; PDF to audio, Chat, then Translate', async ({ page, backend }) => {
   await login(page);
-  expect(await page.locator('.tabs button:visible').allTextContents()).toEqual(['My library', 'PDF to audio', 'Chat', 'Translate']);   // Polish / Review is hidden for now
+  expect(await page.locator('.tabs button:visible').allTextContents()).toEqual(['My library', 'PDF to audio', 'Chat', 'AI-enhanced translate']);   // Polish / Review is hidden for now
   await expect(page.locator('#libView')).toBeVisible();
   await expect(page.locator('#audioView')).toBeHidden();      // the conversion form is a tab of its own
   await expect(page.locator('#apdf')).toBeHidden();
