@@ -78,6 +78,7 @@ class Case(unittest.TestCase):
         a = call['argv']
         self.assertEqual(os.path.realpath(call['cwd']), os.path.realpath(ws))
         for flag in ('--bare', '--strict-mcp-config'): self.assertIn(flag, a)
+        self.assertEqual(a[a.index('--setting-sources') + 1], 'user')              # settings written into the folder are not read
         self.assertEqual(a[a.index('--tools') + 1], 'Bash')
         self.assertEqual(a[a.index('--permission-mode') + 1], 'dontAsk')
         self.assertEqual(a[a.index('--resume') + 1], 'old')

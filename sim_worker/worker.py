@@ -147,7 +147,7 @@ def run_agent(conf, ws, user, text, session, tick=None, base=''):
 
     def once(sid):
         cmd = [conf['claude_bin'], '--bare', '-p', msg, '--output-format', 'json', '--permission-mode', 'dontAsk',
-               '--tools', 'Bash', '--settings', sp, '--strict-mcp-config', '--model', conf['model'],
+               '--tools', 'Bash', '--settings', sp, '--setting-sources', 'user', '--strict-mcp-config', '--model', conf['model'],
                '--max-budget-usd', str(conf['turn_budget_usd']), '--append-system-prompt', guide(conf, ws, user)]
         if sid: cmd += ['--resume', sid]
         t0 = time.time()
@@ -172,6 +172,10 @@ def run_agent(conf, ws, user, text, session, tick=None, base=''):
         return {'reply': reply, 'session': d.get('session_id') or sid, 'usd': float(d.get('total_cost_usd') or 0),
                 'error': bool(d.get('is_error'))}
 
+    # The agent can write into its folder, so settings files there must never be read (--setting-sources user) and are removed.
+    for n in ('settings.json', 'settings.local.json'):
+        try: os.remove(os.path.join(ws, '.claude', n))
+        except OSError: pass
     r = once(session)
     if session and r.get('nojson'):     # the stored session cannot be resumed (for example after a reinstall): start a new one
         log('resume failed, new session'); r = once(None)
