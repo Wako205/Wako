@@ -244,15 +244,14 @@ function simBriefingId_(lib) {
   if (lib.briefing && lib.briefing.sid) return lib.briefing.sid;
   const cache = CacheService.getScriptCache(), hit = cache.get('sim_brief_id');
   if (hit !== null) return hit;
-  let id = '';
   const p = lib.projects.filter(function (x) { return x.sid; })[0];
-  if (p) {
-    try {
-      const it = DriveApp.getFileById(p.sid).getParents().next().getParents().next().getFilesByName('ALL_PROJECTS_BRIEFING.html');
-      if (it.hasNext()) id = it.next().getId();
-    } catch (e) {}
-  }
-  cache.put('sim_brief_id', id, 3600);
+  if (!p) return '';                                    // no project reported yet: nothing to look beside
+  let id = '';
+  try {
+    const it = DriveApp.getFileById(p.sid).getParents().next().getParents().next().getFilesByName('ALL_PROJECTS_BRIEFING.html');
+    if (it.hasNext()) id = it.next().getId();
+  } catch (e) {}
+  cache.put('sim_brief_id', id, id ? 3600 : 300);       // a missing briefing is looked for again after 5 minutes
   return id;
 }
 
