@@ -11,7 +11,7 @@ comes from the key helper, and the cloud GPU keys are only read by gpu.py in thi
 
 Files: ~/.wako_sim/config.json (overrides DEFAULTS), ~/.wako_sim/worker_secret (shared with the backend, Script
 Property SIM_WORKER_SECRET), ~/.wako_sim/ledger.json (GPU spending). Usage: worker.py [--once]"""
-import base64, hashlib, json, os, re, socket, subprocess, sys, time, urllib.request
+import base64, hashlib, json, os, re, socket, subprocess, sys, threading, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gpu
@@ -174,27 +174,28 @@ def collect(conf, ws, since):
     return files, others[:40]
 
 
-def hydrate(conf, limit_s):
-    """Google Drive keeps some library files only in the cloud until they are read. They are read here, outside the sandbox,
-    so that the agent finds them on disk. Only on macOS (find -flags); elsewhere this does nothing."""
-    try:
-        out = subprocess.run(['find', conf['sim_root'], '-type', 'f', '-flags', '+dataless', '-size', '-100M'],
-                             capture_output=True, text=True, timeout=30).stdout.splitlines()
-    except Exception: return
-    t0 = time.time(); n = 0
-    for p in out:
-        if time.time() - t0 > limit_s: break
+def hydrate_loop(conf):
+    """Google Drive keeps some library files only in the cloud until they are read (on the Mac mini: 143 result files,
+    1.7 GB, on 2026-12-03). A background thread reads them one by one, outside the sandbox, so that the agent finds them
+    on disk; it looks again every 10 minutes. Only on macOS (find -flags); elsewhere it does nothing."""
+    while True:
         try:
-            subprocess.run(['head', '-c', '1', p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8); n += 1
-        except subprocess.TimeoutExpired: pass
-    if out: log('downloaded', n, 'of', len(out), 'cloud-only library files')
+            out = subprocess.run(['find', conf['sim_root'], '-type', 'f', '-flags', '+dataless', '-size', '-1000M'],
+                                 capture_output=True, text=True, timeout=120).stdout.splitlines()
+        except Exception: out = []
+        n = 0
+        for p in out:
+            try:
+                subprocess.run(['head', '-c', '1', p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300); n += 1
+            except Exception: pass
+        if out: log('downloaded', n, 'of', len(out), 'cloud-only library files')
+        time.sleep(600)
 
 
 def handle(conf, job):
     thread, user = str(job['threadId']), str(job['username'])
     ws = workspace(conf, user, thread)
     log('turn', user, thread, repr(job.get('text', ''))[:80])
-    hydrate(conf, 15)
     t0 = time.time()
 
     def tick(sec):
@@ -224,7 +225,7 @@ def handle(conf, job):
 def main():
     conf = load_conf()
     log('worker', VERSION, 'on', socket.gethostname(), 'library', conf['sim_root'], 'gpu live' if conf['gpu']['live'] else 'gpu dry run')
-    hydrate(conf, 120)
+    threading.Thread(target=hydrate_loop, args=(conf,), daemon=True).start()
     last = time.time()
     while True:
         worked = False

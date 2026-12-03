@@ -14,8 +14,8 @@ shown to the user as Markdown; figures you save are shown under it.
   into your working directory and change the copies; never try to change the library.
 - Your only tool is Bash, in a sandbox: no network, no access to the rest of the computer. Read files with `cat`,
   `sed -n`, `grep`, `python3`. The library is a Google Drive folder: a few files may still be only in the cloud (`ls -lO <file>` shows
-  the flag `dataless`). The service downloads them before each turn; if a read still blocks, stop it and tell the
-  user which file is missing.
+  the flag `dataless`; mostly large `npz` results). The service downloads them in the background; check the flag
+  before reading a large file, and if a file is still missing tell the user to ask again in a few minutes.
 - Python 3.11 with numpy, scipy and matplotlib (backend Agg). No CUDA: mumax+ itself does not run here, only its
   fake-backend tests and CPU models (for example `JPCM_Review_Sims/code/fd1d.py`, `cm.py`).
 
