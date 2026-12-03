@@ -146,6 +146,22 @@ class Case(unittest.TestCase):
         self.assertEqual({j['name']: j['state'] for j in g['jobs']}, {'outside': 'invalid', 'free': 'invalid', 'broken': 'invalid'})
         self.assertEqual(gpu.committed(gpu.load(self.conf)), 0)
 
+    def test_library_index_and_starting_point(self):
+        for d in ('JPCM/runs/L2_param', 'JPCM/runs/V1_single', 'JPCM/code', 'Coherent', '_service/threads', '.hidden'):
+            os.makedirs(os.path.join(self.root, d))
+        open(os.path.join(self.root, 'notes.md'), 'w').close()
+        self.assertEqual(worker.library_index(self.conf), [{'name': 'Coherent', 'runs': []}, {'name': 'JPCM', 'runs': ['L2_param', 'V1_single']}])
+        self.assertEqual(worker.library_base(self.conf, 'JPCM/runs/L2_param'), 'JPCM/runs/L2_param')
+        for bad in ('', '../conf', 'JPCM/../../conf', 'missing', '_service', 'notes.md'): self.assertEqual(worker.library_base(self.conf, bad), '')
+        worker.handle(self.conf, {'threadId': 't9', 'username': 'axel', 'text': 'B = 10 mT', 'sessionId': None, 'base': 'JPCM/runs/L2_param'})
+        call = json.load(open(os.path.join(worker.workspace(self.conf, 'axel', 't9'), '.fake_call.json')))
+        self.assertIn('continues "JPCM/runs/L2_param" of the library', call['argv'][call['argv'].index('-p') + 1])
+        Backend.queue.append(None); Backend.calls.clear()
+        sys.argv.append('--once')
+        try: worker.CONF_DIR = self.confdir; orig = worker.load_conf; worker.load_conf = lambda: self.conf; worker.main()
+        finally: worker.load_conf = orig; sys.argv.remove('--once')
+        self.assertEqual(Backend.calls[0]['library'][1]['runs'], ['L2_param', 'V1_single'])
+
     def test_folder_names(self):
         self.assertEqual(worker.safe_name('user_1-a'), 'user_1-a')
         self.assertRegex(worker.safe_name('../x y'), r'^___x_y-[0-9a-f]{8}$')

@@ -85,7 +85,7 @@ function simMine_(t, user) {
 function simWorkerSeen_() { return Number(CacheService.getScriptCache().get('sim_worker') || 0); }
 
 function simView_(t) {
-  return { id: t.id, username: t.username, title: t.title, state: t.state, updated: t.updated, usd: t.usd || 0, folder: t.folder || '',
+  return { id: t.id, username: t.username, title: t.title, state: t.state, updated: t.updated, usd: t.usd || 0, folder: t.folder || '', base: t.base || '',
            progress: t.state === 'running' ? (CacheService.getScriptCache().get('simp_' + t.id) || t.progress || 'Working') : (t.progress || ''),
            messages: t.messages, gpu: t.gpu || [] };
 }
@@ -93,6 +93,30 @@ function simView_(t) {
 function simQueue_(id) {
   const q = simProp_('sim_queue');
   if (q.indexOf(id) < 0) { q.push(id); PROPS.setProperty('sim_queue', JSON.stringify(q)); }
+}
+
+/** The projects of the simulation library and their runs, as the worker reports them (names only). */
+function simLibrarySave_(list) {
+  const clean = list.slice(0, 20).map(function (p) {
+    return { name: String((p && p.name) || '').slice(0, 80),
+             runs: (p && Array.isArray(p.runs) ? p.runs : []).slice(0, 60).map(function (r) { return String(r).slice(0, 80); }) };
+  }).filter(function (p) { return /^[^\/\\]+$/.test(p.name); });
+  let s = JSON.stringify(clean);
+  while (s.length > 8500 && clean.some(function (p) { return p.runs.length; })) {      // a Script Property holds 9 kB
+    clean.forEach(function (p) { p.runs = p.runs.slice(0, Math.floor(p.runs.length / 2)); });
+    s = JSON.stringify(clean);
+  }
+  if (s !== PROPS.getProperty('sim_library')) PROPS.setProperty('sim_library', s);
+}
+
+/** A starting point sent by the page: a project of the library or one of its runs; anything else is dropped. */
+function simBase_(base) {
+  const b = String(base || ''), lib = simProp_('sim_library');
+  for (let i = 0; i < lib.length; i++) {
+    if (b === lib[i].name) return b;
+    for (let k = 0; k < lib[i].runs.length; k++) if (b === lib[i].name + '/runs/' + lib[i].runs[k]) return b;
+  }
+  return '';
 }
 
 function simSend_(req) {
@@ -109,7 +133,7 @@ function simSend_(req) {
     } else {
       const id = Utilities.getUuid();
       t = { id: id, username: user, title: text.replace(/\s+/g, ' ').slice(0, 60), created: Date.now(), state: 'idle', sessionId: '',
-            progress: '', inbox: [], messages: [], gpu: [], usd: 0, folder: '' };
+            progress: '', inbox: [], messages: [], gpu: [], usd: 0, folder: '', base: simBase_(req.base) };
       file = simFolder_().createFile(id + '.json', '{}', MimeType.PLAIN_TEXT);
     }
     if (t.messages.length >= 400) throw new Error('This conversation is full. Start a new one.');
@@ -154,7 +178,7 @@ function simList_(req) {
     out.push({ id: name.slice(0, 36), username: d.u, title: d.t, state: d.s, updated: d.at, usd: d.usd || 0 });
   }
   out.sort(function (x, y) { return y.updated - x.updated; });
-  return { ok: true, threads: out.slice(0, 200), worker: simWorkerSeen_(), admin: admin };
+  return { ok: true, threads: out.slice(0, 200), worker: simWorkerSeen_(), admin: admin, library: simProp_('sim_library') };
 }
 
 /** One figure of a reply, as base64. Only files named in the conversation are served. */
@@ -173,6 +197,7 @@ function simFileGet_(req) {
 function simClaim_(req) {
   simWorker_(req);
   CacheService.getScriptCache().put('sim_worker', String(Date.now()), 21600);
+  if (Array.isArray(req.library)) simLibrarySave_(req.library);
   const out = { ok: true, job: null, decisions: simProp_('sim_decisions') };
   if (!simProp_('sim_queue').length) return out;
   return simLocked_(function () {
@@ -182,7 +207,7 @@ function simClaim_(req) {
       try {
         const file = simFile_(id), t = simLoad_(file);
         if (t.state !== 'pending' || !t.inbox.length) continue;
-        out.job = { threadId: t.id, username: t.username, text: t.inbox.join('\n\n'), sessionId: t.sessionId || '' };
+        out.job = { threadId: t.id, username: t.username, text: t.inbox.join('\n\n'), sessionId: t.sessionId || '', base: t.base || '' };
         t.inbox = []; t.state = 'running'; t.progress = 'Working'; t.claimed = Date.now();
         simSave_(file, t);
       } catch (e) {}

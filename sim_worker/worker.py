@@ -108,7 +108,29 @@ def guide(conf, ws, user):
     return t
 
 
-def run_agent(conf, ws, user, text, session, tick=None):
+def library_index(conf):
+    """The projects of the library and their runs (names only), offered in the Simulation tab as starting points."""
+    out = []
+    try: names = sorted(os.listdir(conf['sim_root']))
+    except OSError: return out
+    for n in names:
+        p = os.path.join(conf['sim_root'], n)
+        if n.startswith(('_', '.')) or not os.path.isdir(p): continue
+        rp = os.path.join(p, 'runs'); runs = []
+        if os.path.isdir(rp): runs = sorted(x for x in os.listdir(rp) if not x.startswith('.') and os.path.isdir(os.path.join(rp, x)))[:60]
+        out.append({'name': n[:80], 'runs': [r[:80] for r in runs]})
+    return out[:20]
+
+
+def library_base(conf, base):
+    """A starting point chosen in the page, if it is a folder inside the library; else ''."""
+    base = str(base or '').strip('/')
+    if not base or '..' in base.split('/'): return ''
+    root = os.path.realpath(conf['sim_root']); p = os.path.realpath(os.path.join(root, base))
+    return base if p.startswith(root + os.sep) and os.path.isdir(p) and not base.startswith('_') else ''
+
+
+def run_agent(conf, ws, user, text, session, tick=None, base=''):
     """One turn of Claude Code in ws. Returns {reply, session, usd, error}."""
     run = os.path.join(CONF_DIR, 'run'); os.makedirs(run, exist_ok=True)
     sp = os.path.join(run, 'settings.json'); wr(sp, json.dumps(agent_settings(conf, ws)))
@@ -118,7 +140,10 @@ def run_agent(conf, ws, user, text, session, tick=None):
     env = {'PATH': os.path.dirname(conf['claude_bin']) + ':/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'HOME': HOME,
            'TMPDIR': tmp, 'LANG': 'en_US.UTF-8', 'MPLBACKEND': 'Agg', 'MPLCONFIGDIR': '/tmp/claude-%d/mpl' % os.getuid(),
            'PYTHONDONTWRITEBYTECODE': '1', 'USER': os.environ.get('USER', '')}
-    msg = '[Message from the account "%s" through the Wako205 simulation chat]\n%s' % (user, text)
+    msg = '[Message from the account "%s" through the Wako205 simulation chat]\n' % user
+    if base: msg += ('[This conversation continues "%s" of the library: start from its notes, scripts and results, '
+                     'and copy what you need into your working directory.]\n' % base)
+    msg += text
 
     def once(sid):
         cmd = [conf['claude_bin'], '--bare', '-p', msg, '--output-format', 'json', '--permission-mode', 'dontAsk',
@@ -203,7 +228,7 @@ def handle(conf, job):
         except Exception as e: log('progress failed', repr(e))
 
     try:
-        res = run_agent(conf, ws, user, job.get('text', ''), job.get('sessionId') or None, tick)
+        res = run_agent(conf, ws, user, job.get('text', ''), job.get('sessionId') or None, tick, library_base(conf, job.get('base')))
     except Exception as e:
         log('agent failed', repr(e)); res = {'reply': 'The simulation worker could not run this turn: %s' % e, 'session': job.get('sessionId'), 'usd': 0, 'error': True}
     files, others = collect(conf, ws, t0)
@@ -226,11 +251,15 @@ def main():
     conf = load_conf()
     log('worker', VERSION, 'on', socket.gethostname(), 'library', conf['sim_root'], 'gpu live' if conf['gpu']['live'] else 'gpu dry run')
     threading.Thread(target=hydrate_loop, args=(conf,), daemon=True).start()
-    last = time.time()
+    last = time.time(); lib_sent, lib_at = None, 0
     while True:
         worked = False
         try:
-            r = post(conf, {'action': 'sim_claim', 'host': socket.gethostname(), 'version': VERSION})
+            body = {'action': 'sim_claim', 'host': socket.gethostname(), 'version': VERSION}
+            lib = library_index(conf)                      # sent when it changed, and every 30 minutes
+            if lib != lib_sent or time.time() - lib_at > 1800: body['library'] = lib
+            r = post(conf, body)
+            if 'library' in body: lib_sent, lib_at = lib, time.time()
             for d in r.get('decisions') or []:     # the owner approved or rejected a GPU request
                 try:
                     ws = workspace(conf, d['username'], d['threadId'])
