@@ -10,9 +10,11 @@ if [ ! -s "$CONF/config.json" ]; then
   URL="$(grep -o "https://script.google.com/macros/s/[A-Za-z0-9_-]*/exec" "$REPO/index.html" | head -1)"
   printf '{\n "backend_url": "%s"\n}\n' "$URL" > "$CONF/config.json"; echo "created config.json"
 fi
-# The Anthropic API key stays in ~/.zshrc; the agent gets it through this helper and never sees it in its environment.
+# The agent gets the Anthropic API key through this helper and never sees it in its environment. The key is read from
+# ~/.wako_sim/anthropic_key when that file exists (a key of its own for the service), else from ~/.zshrc.
 cat > "$CONF/keyhelper.sh" <<'KEY'
 #!/bin/zsh
+if [ -s ~/.wako_sim/anthropic_key ]; then tr -d ' \n\r' < ~/.wako_sim/anthropic_key; exit 0; fi
 source ~/.zshrc >/dev/null 2>&1
 printf %s "$ANTHROPIC_API_KEY"
 KEY
