@@ -267,7 +267,7 @@ function simSummary_(req) {
   }
   if (!id) return { ok: true, html: null };
   const f = DriveApp.getFileById(id);
-  return { ok: true, html: f.getBlob().getDataAsString('UTF-8'), updated: f.getLastUpdated().getTime() };
+  return { ok: true, html: f.getBlob().getDataAsString('UTF-8'), updated: f.getLastUpdated().getTime(), name: f.getName() };
 }
 
 /** One figure of a reply, as base64. Only files named in the conversation are served. */

@@ -4343,7 +4343,7 @@ async function simSumLoad(name) {
   if (!sim.sums[name]) setStatus($('simSumState'), 'Loading the summary...');
   try {
     const d = await api({ action: 'sim_summary', token, project: name }, 120000);
-    const c = { html: d.html, updated: d.updated || 0 }, old = sim.sums[name];
+    const c = { html: d.html, updated: d.updated || 0, name: d.name || 'PROJECT_SUMMARY.html' }, old = sim.sums[name];
     sim.sums[name] = c;
     if (sim.project !== name || sim.view !== 'proj') return;
     if (!c.html) { $('simSumFrame').srcdoc = ''; setStatus($('simSumState'), 'This project has no PROJECT_SUMMARY.html yet.', true); return; }
@@ -4492,7 +4492,7 @@ $('simSumBtn').onclick = () => {
   const on = !simSumWanted(sim.project);
   lsSet('mp_simsum_hide_' + sim.project, on ? '0' : '1'); simSumShow();
 };
-$('simSumBig').onclick = () => { const c = sim.sums[sim.project]; if (c && c.html) simShowPage(sim.project + ' / PROJECT_SUMMARY.html', c.html); };
+$('simSumBig').onclick = () => { const c = sim.sums[sim.project]; if (c && c.html) simShowPage(sim.project + ' / ' + (c.name || 'PROJECT_SUMMARY.html'), c.html); };
 $('simBrief').onclick = () => simSummary(null);
 $('simPageClose').onclick = simClosePage;
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') simClosePage(); });
@@ -5002,6 +5002,8 @@ offLoadIndex().then(renderNet);
   ];
   const R = [
     [/^Working, (\d+) min\.\.\.$/, '运行中，$1 分钟...'], [/^Confirm ([\d.]+) CNY$/, '确认 $1 CNY'],
+    [/^Working, step (\d+): (.*)$/s, '运行中，第 $1 步：$2'], [/^Working, (\d+) min, step (\d+): (.*)$/s, '运行中，$1 分钟，第 $2 步：$3'],
+    [/^Downloading (\d+) project files from Google Drive\.\.\.$/, '正在从 Google Drive 下载 $1 个项目文件...'],
     [/^Summary updated (.+)$/, '总结更新于 $1'], [/^Last activity (.+)$/, '最近活动 $1'], [/^Open (.+\.html?)$/, '打开 $1'],
     [/^(\d+(?:\.\d+)?k?) of ([\d,]+k?) characters this month$/, '本月已用 $1 / $2 字符'],
     [/^(\d+)\/(\d+) chapters$/, '$1/$2 章'], [/^(\d+) min$/, '$1 分钟'], [/^(\d+) h (\d+) min$/, '$1 小时 $2 分钟'],

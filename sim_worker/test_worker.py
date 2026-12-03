@@ -5,18 +5,24 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gpu, worker
 
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 a = sys.argv[1:]
 json.dump({'argv': a, 'env': dict(os.environ), 'cwd': os.getcwd()}, open('.fake_call.json', 'w'))
 if os.environ.get('FAKE_MODE') == 'crash' or (os.path.exists('.crash_on_resume') and '--resume' in a):
     sys.stderr.write('No conversation found with session ID'); sys.exit(1)
+assert a[a.index('--output-format') + 1] == 'stream-json' and '--verbose' in a
+def ev(**e): print(json.dumps(dict(e, session_id='sess-1')), flush=True)
+ev(type='system', subtype='init')
+ev(type='assistant', message={'content': [{'type': 'text', 'text': 'Reading.'}, {'type': 'tool_use', 'name': 'Bash',
+   'input': {'command': 'cd "/lib/X"; cat session-notes.md', 'description': 'Read the project notes'}}]})
+if os.path.exists('.slow'): time.sleep(3)
+ev(type='user', message={'content': [{'type': 'tool_result', 'content': 'x' * 100000}]})
 open('out/spectrum.png', 'wb').write(b'\x89PNG fake')
 open('out/data.json', 'w').write('{}')
 if os.path.exists('.make_request'):
     os.makedirs('job_a', exist_ok=True); open('job_a/run.sh', 'w').write('echo hi')
     json.dump(json.load(open('.make_request')), open('gpu_requests/a.json', 'w'))
-print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'Done: FSR 3.50 MHz.',
-                  'session_id': 'sess-1', 'total_cost_usd': 0.0421}))
+ev(type='result', subtype='success', is_error=False, result='Done: FSR 3.50 MHz.', total_cost_usd=0.0421)
 '''
 
 
@@ -221,6 +227,78 @@ class Case(unittest.TestCase):
         open(os.path.join(ws, 'out', 'prerun_v1.html'), 'w').write('<html>prerun</html>')
         r = self.turn()
         self.assertEqual(sorted(f['name'] for f in r['files']), ['out/prerun_v1.html', 'out/spectrum.png'])
+
+    def test_the_page_sees_the_current_step_of_the_agent(self):
+        ws = worker.workspace(self.conf, 'axel', 't1'); open(os.path.join(ws, '.slow'), 'w').write('')
+        self.conf['progress_s'] = 0
+        r = self.turn()
+        self.assertEqual(r['reply'], 'Done: FSR 3.50 MHz.')
+        steps = [c['progress'] for c in Backend.calls if c['action'] == 'sim_progress']
+        self.assertIn('Working, step 1: Read the project notes', steps)
+
+    def test_step_and_progress_texts(self):
+        self.assertEqual(worker.step_text({'command': 'ls', 'description': 'List the runs.'}), 'List the runs')
+        self.assertEqual(worker.step_text({'command': 'cd "/lib/A B"; python3 /lib/A B/x.py && ls'}, '/lib'), 'python3 A B/x.py && ls')
+        self.assertEqual(worker.step_text({'command': 'cd /lib && grep -r absorb /lib'}, '/lib'), 'grep -r absorb library')
+        long = worker.step_text({'description': 'word ' * 30})
+        self.assertLessEqual(len(long), 70); self.assertTrue(long.endswith('word'))
+        self.assertEqual(worker.progress_text(30, 0, ''), 'Working')
+        self.assertEqual(worker.progress_text(30, 2, 'Read notes'), 'Working, step 2: Read notes')
+        self.assertEqual(worker.progress_text(185, 23, 'Test the run'), 'Working, 3 min, step 23: Test the run')
+
+    def test_an_older_project_summary_is_used_when_project_summary_html_is_missing(self):
+        self.make_library()
+        cp = os.path.join(self.root, 'CoherentPhonon_Series')
+        open(os.path.join(cp, 'summary.html'), 'w').write('<title>not a project summary</title>')
+        open(os.path.join(cp, 'PROJECT_SUMMARY_C5.html'), 'w').write('<title>C5</title>')
+        os.utime(os.path.join(cp, 'PROJECT_SUMMARY_C5.html'), (1e9, 1e9))
+        open(os.path.join(cp, 'PROJECT_SUMMARY_C6.html'), 'w').write('<title>C6 summary</title><h3>Runs: 4 of 5 = 80 %</h3>')
+        self.assertEqual(os.path.basename(worker.summary_path(cp)), 'PROJECT_SUMMARY_C6.html')
+        c = worker.library_index(self.conf)['projects'][0]
+        self.assertEqual((c['name'], c['title'], c['progress']), ('CoherentPhonon_Series', 'C6 summary', ['Runs: 4 of 5 = 80 %']))
+        worker.handle(self.conf, {'threadId': 't5', 'username': 'Wako', 'text': 'continue', 'sessionId': None,
+                                  'project': 'CoherentPhonon_Series', 'write': True, 'admin': True})
+        a = json.load(open(os.path.join(worker.workspace(self.conf, 'Wako', 't5'), '.fake_call.json')))['argv']
+        self.assertIn('its summary: `PROJECT_SUMMARY_C6.html`', a[a.index('--append-system-prompt') + 1])
+        open(os.path.join(cp, 'PROJECT_SUMMARY.html'), 'w').write('<title>New</title>')       # the standard name wins
+        self.assertEqual(worker.library_index(self.conf)['projects'][0]['title'], 'New')
+        self.assertEqual(worker.summary_path(os.path.join(self.root, 'JPCM_Review_Sims', 'runs')), '')
+
+    def test_cloud_only_project_files_are_downloaded_before_the_turn(self):
+        self.make_library()
+        pdir = os.path.join(self.root, 'JPCM_Review_Sims')
+        for n, size in (('big.npz', 300), ('notes.md', 10), ('huge.npz', 10 ** 9)):
+            open(os.path.join(pdir, n), 'wb').write(b'x' * min(size, 1000))
+        cloud = {os.path.join(pdir, n) for n in ('big.npz', 'notes.md', 'huge.npz')}
+        sizes = {os.path.join(pdir, 'big.npz'): 300, os.path.join(pdir, 'notes.md'): 10, os.path.join(pdir, 'huge.npz'): 10 ** 9}
+        real = os.lstat
+
+        class St:
+            def __init__(self, s, p): self.s, self.p = s, p
+            def __getattr__(self, k):
+                if k == 'st_flags': return worker.DATALESS if self.p in cloud else 0
+                if k == 'st_size' and self.p in sizes: return sizes[self.p]
+                return getattr(self.s, k)
+        opened = []
+        real_open = open
+
+        def fake_open(p, *a, **kw):
+            if p in cloud: opened.append(os.path.basename(p)); cloud.discard(p)      # reading downloads it
+            return real_open(p, *a, **kw)
+        worker.os.lstat = lambda p: St(real(p), p)
+        worker.open = fake_open
+        try:
+            self.assertEqual([os.path.basename(p) for p in worker.cloud_only(pdir, 200000000)], ['notes.md', 'big.npz'])
+            worker.handle(self.conf, {'threadId': 't6', 'username': 'Wako', 'text': 'continue', 'sessionId': None,
+                                      'project': 'JPCM_Review_Sims', 'write': True})
+        finally:
+            worker.os.lstat = real; del worker.open
+        self.assertEqual(opened, ['notes.md', 'big.npz'])                               # smallest first, not the 1 GB file
+        self.assertIn('Downloading 2 project files from Google Drive', [c['progress'] for c in Backend.calls if c['action'] == 'sim_progress'])
+        self.assertEqual(worker.cloud_only(pdir, 1 << 30), [])                         # nothing is flagged on this system
+        self.assertTrue(worker.download(os.path.join(pdir, 'notes.md')))
+        self.assertFalse(worker.download(os.path.join(pdir, 'missing.md')))
+        if sys.platform != 'darwin': self.assertFalse(worker.allow_downloads())
 
     def test_folder_names(self):
         self.assertEqual(worker.safe_name('user_1-a'), 'user_1-a')

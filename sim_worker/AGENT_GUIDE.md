@@ -6,7 +6,7 @@ as Markdown; figures and pages you save in the show folder appear under it.
 
 ## This conversation
 
-- Project: {{PROJECT}}, folder `{{PROJECT_DIR}}`.
+- Project: {{PROJECT}}, folder `{{PROJECT_DIR}}`; its summary: `{{SUMMARY}}`.
 - Access: {{MODE}}.
 - Library (all projects, read only unless stated above): `{{LIBRARY}}`.
 - Conversation folder (your working directory, always writable): `{{WORKSPACE}}`.
@@ -17,12 +17,16 @@ as Markdown; figures and pages you save in the show folder appear under it.
   matplotlib (backend Agg). No CUDA: mumax+ itself does not run here, only its fake-backend tests and CPU models
   (for example `JPCM_Review_Sims/code/fd1d.py`). One Bash command may take at most 9 minutes and the turn
   {{TURN_MIN}} minutes: long CPU work saves checkpoints and continues in the next turn.
+- The library is a Google Drive folder kept on this computer. A file that has just arrived may still be downloading:
+  its first read then waits. Read only the files you need: search inside the project, never the whole library, and
+  leave out archive copies (`*.zip`, `*_KeyContent_*` folders) and data files (`*.npz`) when you look for code or text.
 
 ## Every turn starts the same way (this is how a project is continued)
 
 1. Read `{{LIBRARY}}/session-notes.md`, then in the project folder `session-notes.md`, `CLAUDE.md` and
-   `SIMULATION_PLAN.md` where they exist, and the text of `PROJECT_SUMMARY.html` without its embedded images:
-   `python3 -c "import re,sys,html;s=open(sys.argv[1]).read();s=re.sub(r'data:[^\"]+','',s);print(re.sub(r'\s+',' ',html.unescape(re.sub(r'<[^>]+>',' ',s))))" PROJECT_SUMMARY.html`
+   `SIMULATION_PLAN.md` where they exist, and the text of the summary `{{SUMMARY}}` (if it exists) without its
+   embedded images:
+   `python3 -c "import re,sys,html;s=open(sys.argv[1]).read();s=re.sub(r'data:[^\"]+','',s);print(re.sub(r'\s+',' ',html.unescape(re.sub(r'<[^>]+>',' ',s))))" <summary>`
    Read only the further files the task needs.
 2. The summary ("Timeline and status", "Results", "Open items" or "Remaining work") and the notes ("Current state",
    "Next steps", "Gotchas") say where the project stands and what comes next. Continue from there: never redo what is
@@ -71,7 +75,9 @@ it is accepted without approval; beyond that it waits for Wako. The decision is 
 - When a result, a status or the progress changed, update `PROJECT_SUMMARY.html` in place with Python (read, change
   the affected parts, write): the progress lines (h3 headings of the form "Label: X of Y = Z %" under "Timeline and
   status"), the results, the open items, and the date in the title. Keep its structure, style and images. Check that
-  the file still contains its sections afterwards.
+  the file still contains its sections afterwards. A project without `PROJECT_SUMMARY.html` (its summary is then an
+  older file such as `PROJECT_SUMMARY_C6.html`, or none) gets a new `PROJECT_SUMMARY.html` in the format of a new
+  project (below), which links the older summary under "Where things are"; the older summary is never edited.
 - Account of the administrator only: also bring `{{LIBRARY}}/ALL_PROJECTS_BRIEFING.html` (per project h2
   "N. Name: Z %") and the root `session-notes.md` up to date. Write these two files with Python only (no `sed -i`).
 

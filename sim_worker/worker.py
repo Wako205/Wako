@@ -2,7 +2,8 @@
 """Worker of the Wako205 simulation platform. Runs on the Mac mini (launchd); standard library only.
 
 The platform is organised by project: every top-level folder of the simulation library (mumax_Sim_KM) is a project
-with its session-notes.md and PROJECT_SUMMARY.html, and each account has one conversation per project.
+with its session-notes.md and PROJECT_SUMMARY.html (an older project: PROJECT_SUMMARY_<x>.html), and each account has
+one conversation per project.
 
 Loop: report the projects (title and progress read from their summaries), ask the backend for the next message
 (sim_claim), run one turn of Claude Code (headless, --bare) for that project, and send back the reply, its figures
@@ -20,7 +21,7 @@ import base64, hashlib, html as htmlmod, json, os, re, socket, subprocess, sys, 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gpu
 
-VERSION = '2'
+VERSION = '3'
 HOME = os.path.expanduser('~')
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONF_DIR = os.environ.get('WAKO_SIM_CONF') or os.path.join(HOME, '.wako_sim')
@@ -35,6 +36,9 @@ DEFAULTS = {
     'turn_timeout_s': 1500,            # one turn of the agent
     'turn_budget_usd': 3.0,            # Claude cost limit of one turn (--max-budget-usd)
     'poll_s': 5, 'idle_poll_s': 15,    # idle_poll_s after 5 minutes without work
+    'progress_s': 15,                  # the current step of a turn is sent at most this often (and at least every minute)
+    'prefetch_max_bytes': 200000000,   # before a turn, cloud-only files of the project up to this size are downloaded
+    'prefetch_s': 180,                 # ... for at most this long
     'max_images': 6, 'max_image_bytes': 2000000, 'max_pages': 3, 'max_page_bytes': 3000000,
     'gpu': dict(gpu.DEFAULTS),
 }
@@ -138,6 +142,7 @@ def guide(conf, ws, user, ctx=None):
     for k, v in (('LIBRARY', conf['sim_root']), ('WORKSPACE', ws), ('ACCOUNT', user), ('PRICE', '%g' % g['price_cny_h']),
                  ('AUTO_LIMIT', '%g' % g['auto_limit_cny']), ('TURN_MIN', str(conf['turn_timeout_s'] // 60)),
                  ('PROJECT', ctx.get('project') or '(none)'), ('PROJECT_DIR', ctx.get('pdir') or '(none)'), ('MODE', mode),
+                 ('SUMMARY', ctx.get('summary') or 'PROJECT_SUMMARY.html (not written yet)'),
                  ('SHOW', os.path.join(ws, 'out')), ('REQ', os.path.join(ws, 'gpu_requests'))):
         t = t.replace('{{' + k + '}}', v)
     return t
@@ -155,38 +160,59 @@ def _drive_id(path):
     except Exception: return ''
 
 
+def _cached(kind, path, st, make):
+    """One value per file and kind, made again when the file's modification time or size changed (one entry per file,
+    so that a summary rewritten every turn does not pile up copies)."""
+    key, ver = (kind, path), (st.st_mtime, st.st_size)
+    hit = _cache.get(key)
+    if not hit or hit[0] != ver: _cache[key] = hit = (ver, make())
+    return hit[1]
+
+
 def _html_text(path):
-    """Text of an HTML file without its embedded images, cached by modification time and size."""
+    """Text of an HTML file without its embedded images."""
     try: st = os.stat(path)
     except OSError: return None, None
-    key = ('t', path, st.st_mtime, st.st_size)
-    if key not in _cache:
+
+    def make():
         try: s = rd(path)
         except Exception: s = ''
-        _cache[key] = re.sub(r'data:[^"\')\s]+', '', s)
-    return _cache[key], st
+        return re.sub(r'data:[^"\')\s]+', '', s)
+    return _cached('t', path, st, make), st
 
 
 def _strip(x): return re.sub(r'\s+', ' ', htmlmod.unescape(re.sub(r'<[^>]+>', '', x))).strip()
 
 
+def summary_path(pdir):
+    """The summary of a project: its PROJECT_SUMMARY.html, else its newest other PROJECT_SUMMARY*.html (an older project
+    may only have PROJECT_SUMMARY_C6.html), else ''."""
+    p = os.path.join(pdir, 'PROJECT_SUMMARY.html')
+    if os.path.isfile(p): return p
+    try: alts = [os.path.join(pdir, n) for n in os.listdir(pdir) if re.fullmatch(r'PROJECT_SUMMARY[^/]*\.html?', n, re.I)]
+    except OSError: return ''
+    alts = [x for x in alts if os.path.isfile(x)]
+    return max(alts, key=lambda x: (os.path.getmtime(x), x)) if alts else ''
+
+
 def summary_info(path):
-    """Title, progress lines ("CPU items: 9 of 9 = 100 %") and Drive id of a PROJECT_SUMMARY.html, or None."""
+    """Title, progress lines ("CPU items: 9 of 9 = 100 %") and Drive id of a project summary, or None."""
     s, st = _html_text(path)
     if s is None: return None
-    key = ('i', path, st.st_mtime, st.st_size)
-    if key not in _cache:
+
+    def make():
         t = re.search(r'<title>(.*?)</title>', s, re.S)
         prog = [_strip(m.group(1))[:90] for m in re.finditer(r'<h3[^>]*>(.*?)</h3>', s, re.S)]
         prog = [x for x in prog if re.search(r'[0-9.]+ of [0-9.]+ = [0-9.]+ ?%', x)]
-        _cache[key] = {'title': _strip(t.group(1))[:120] if t else '', 'progress': prog[:6], 'updated': int(st.st_mtime * 1000),
-                       'sid': _drive_id(path)}
-    return _cache[key]
+        return {'title': _strip(t.group(1))[:120] if t else '', 'progress': prog[:6], 'updated': int(st.st_mtime * 1000),
+                'sid': _drive_id(path)}
+    return _cached('i', path, st, make)
 
 
 def library_index(conf):
-    """The projects of the library for the Simulation tab: name, title and progress from PROJECT_SUMMARY.html, the
-    overall figure from ALL_PROJECTS_BRIEFING.html ("1. JPCM_Review_Sims: 78 %"), and whether notes exist."""
+    """The projects of the library for the Simulation tab: name, title and progress from the project's summary
+    (summary_path), the overall figure from ALL_PROJECTS_BRIEFING.html ("1. JPCM_Review_Sims: 78 %"), and whether
+    notes exist."""
     root = conf['sim_root']
     try: names = sorted(os.listdir(root))
     except OSError: return {'projects': [], 'briefing': {}}
@@ -201,18 +227,36 @@ def library_index(conf):
     for n in names:
         p = os.path.join(root, n)
         if n.startswith(('_', '.')) or not os.path.isdir(p) or not PROJECT_RE.fullmatch(n): continue
-        info = summary_info(os.path.join(p, 'PROJECT_SUMMARY.html')) or {'title': '', 'progress': [], 'updated': 0, 'sid': ''}
+        sp = summary_path(p)
+        info = (summary_info(sp) if sp else None) or {'title': '', 'progress': [], 'updated': 0, 'sid': ''}
         out.append(dict(info, name=n, overall=overall.get(n, ''), notes=os.path.exists(os.path.join(p, 'session-notes.md'))))
     brief = {}
     if bst is not None:
-        k = ('id', bpath, bst.st_mtime, bst.st_size)
-        if k not in _cache: _cache[k] = _drive_id(bpath)
-        brief = {'sid': _cache[k], 'updated': int(bst.st_mtime * 1000)}
+        brief = {'sid': _cached('id', bpath, bst, lambda: _drive_id(bpath)), 'updated': int(bst.st_mtime * 1000)}
     return {'projects': out[:20], 'briefing': brief}
 
 
+def step_text(inp, root=''):
+    """One command of the agent, in a few words for the page: the description the agent gave the command, else the
+    command itself without its leading cd and with the library path shortened."""
+    s = str(inp.get('description') or '').strip()
+    if not s:
+        s = re.sub(r'^\s*cd\s+("[^"]*"|\'[^\']*\'|\S+)\s*(;|&&)\s*', '', str(inp.get('command') or ''))
+        if root: s = s.replace(root + '/', '').replace(root, 'library')
+    s = re.sub(r'\s+', ' ', s).strip().rstrip('.')
+    return s if len(s) <= 70 else s[:70].rsplit(' ', 1)[0]
+
+
+def progress_text(sec, n, step):
+    """'Working, 3 min, step 23: Run the fake-backend test' (the page adds '...')."""
+    s = 'Working' + (', %d min' % (sec // 60) if sec >= 60 else '')
+    if n: s += ', step %d' % n + (': ' + step if step else '')
+    return s[:120]
+
+
 def run_agent(conf, ws, user, text, session, tick=None, ctx=None):
-    """One turn of Claude Code in ws (the conversation folder). Returns {reply, session, usd, error}."""
+    """One turn of Claude Code in ws (the conversation folder). Returns {reply, session, usd, error}. While it runs,
+    tick(text) receives the current step (from the agent's stream of events)."""
     ctx = ctx or {}
     run = os.path.join(CONF_DIR, 'run'); os.makedirs(run, exist_ok=True)
     sp = os.path.join(run, 'settings.json'); wr(sp, json.dumps(agent_settings(conf, ws, ctx)))
@@ -228,25 +272,54 @@ def run_agent(conf, ws, user, text, session, tick=None, ctx=None):
     msg += text
 
     def once(sid):
-        cmd = [conf['claude_bin'], '--bare', '-p', msg, '--output-format', 'json', '--permission-mode', 'dontAsk',
+        # stream-json (it needs --verbose with -p): one JSON event per line, the commands of the agent as they start and
+        # at the end the same 'result' event as --output-format json.
+        cmd = [conf['claude_bin'], '--bare', '-p', msg, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'dontAsk',
                '--tools', 'Bash', '--settings', sp, '--setting-sources', 'user', '--strict-mcp-config', '--model', conf['model'],
                '--max-budget-usd', str(conf['turn_budget_usd']), '--append-system-prompt', guide(conf, ws, user, ctx)]
         if sid: cmd += ['--resume', sid]
         t0 = time.time()
         p = subprocess.Popen(cmd, cwd=ws, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        st = {'n': 0, 'step': '', 'result': None, 'last': '', 'sid': ''}
+        err = []
+
+        def read_out():
+            for line in p.stdout:
+                line = line.strip()
+                if not line: continue
+                st['last'] = line[-400:]
+                try: ev = json.loads(line)
+                except ValueError: continue
+                if not isinstance(ev, dict): continue
+                if isinstance(ev.get('session_id'), str) and ev['session_id']: st['sid'] = ev['session_id']
+                if ev.get('type') == 'result': st['result'] = ev
+                elif ev.get('type') == 'assistant':
+                    for b in (ev.get('message') or {}).get('content') or []:
+                        if isinstance(b, dict) and b.get('type') == 'tool_use':
+                            st['n'] += 1; st['step'] = step_text(b.get('input') or {}, conf['sim_root'])
+
+        def read_err():
+            for line in p.stderr:
+                err.append(line); del err[:-40]
+        readers = [threading.Thread(target=f, daemon=True) for f in (read_out, read_err)]
+        for r in readers: r.start()
+        sent, sent_at = None, 0.0
         while True:
             try:
-                out, err = p.communicate(timeout=30); break
-            except subprocess.TimeoutExpired:
-                if time.time() - t0 > conf['turn_timeout_s']:
-                    p.kill(); out, err = p.communicate()
-                    return {'reply': 'The turn was stopped after %d minutes (time limit). Files written so far are kept; send a message to continue.'
-                            % (conf['turn_timeout_s'] // 60), 'session': sid, 'usd': 0, 'error': True}
-                if tick: tick(int(time.time() - t0))
-        try:
-            d = json.loads(out.strip().splitlines()[-1])
-        except Exception:
-            return {'reply': 'The agent returned no result (exit %s): %s' % (p.returncode, (err or out or '').strip()[-400:]),
+                p.wait(timeout=1); break
+            except subprocess.TimeoutExpired: pass
+            sec = int(time.time() - t0)
+            if sec > conf['turn_timeout_s']:
+                p.kill(); p.wait()
+                return {'reply': 'The turn was stopped after %d minutes (time limit). Files written so far are kept; send a message to continue.'
+                        % (conf['turn_timeout_s'] // 60), 'session': st['sid'] or sid, 'usd': 0, 'error': True}
+            txt = progress_text(sec, st['n'], st['step'])
+            if tick and ((txt != sent and time.time() - sent_at >= conf['progress_s']) or time.time() - sent_at >= 60):
+                tick(txt); sent, sent_at = txt, time.time()
+        for r in readers: r.join(15)
+        d = st['result']
+        if not d:
+            return {'reply': 'The agent returned no result (exit %s): %s' % (p.returncode, (''.join(err) or st['last']).strip()[-400:]),
                     'session': sid, 'usd': 0, 'error': True, 'nojson': True}
         reply = d.get('result') or ''
         if d.get('is_error') or not reply:
@@ -290,21 +363,62 @@ def collect(conf, ws, since):
     return files, others[:40]
 
 
+DATALESS = 0x40000000     # SF_DATALESS: a file whose content Google Drive keeps only in the cloud (macOS)
+
+
+def allow_downloads():
+    """launchd starts the worker with the materialisation of cloud-only files switched off: reading such a file fails
+    at once with EDEADLK ('Resource deadlock avoided'), in the worker and in every process it starts, the agent
+    included (measured on the Mac mini, macOS 27.2, 2026-12-03: policy 1 = off). Switched on for this process, such a
+    read waits until Google Drive has downloaded the file; child processes inherit the setting (measured: policy 2).
+    Returns True when it is on. Only on macOS."""
+    if sys.platform != 'darwin': return False
+    try:
+        import ctypes
+        libc = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)
+        # IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES = 3, IOPOL_SCOPE_PROCESS = 0, IOPOL_MATERIALIZE_DATALESS_FILES_ON = 2
+        return libc.setiopolicy_np(3, 0, 2) == 0 and libc.getiopolicy_np(3, 0) == 2
+    except Exception: return False
+
+
+def cloud_only(root, max_bytes):
+    """The files under root that are only in the cloud, smallest first (never on other systems: no st_flags there)."""
+    out = []
+    for d, dirs, names in os.walk(root):
+        dirs[:] = [x for x in dirs if not x.startswith('.')]
+        for n in names:
+            p = os.path.join(d, n)
+            try: st = os.lstat(p)
+            except OSError: continue
+            if getattr(st, 'st_flags', 0) & DATALESS and st.st_size <= max_bytes: out.append((st.st_size, p))
+    return [p for _, p in sorted(out)]
+
+
+def download(p):
+    """Reads a file to its end, which makes Google Drive download it. True when the content is on disk afterwards."""
+    try:
+        with open(p, 'rb') as f:
+            while f.read(1 << 20): pass
+        return not getattr(os.lstat(p), 'st_flags', 0) & DATALESS
+    except OSError: return False
+
+
+def download_all(files, deadline=None):
+    ok = 0
+    for p in files:
+        if deadline and time.time() > deadline: break
+        ok += download(p)
+    return ok
+
+
 def hydrate_loop(conf):
-    """Google Drive keeps some library files only in the cloud until they are read (on the Mac mini: 143 result files,
-    1.7 GB, on 2026-12-03). A background thread reads them one by one, outside the sandbox, so that the agent finds them
-    on disk; it looks again every 10 minutes. Only on macOS (find -flags); elsewhere it does nothing."""
+    """The library folder is kept offline in Google Drive (Finder: Make available offline), but files can still arrive
+    cloud-only. A background thread downloads them every 10 minutes, outside the sandbox (files up to 1 GB)."""
     while True:
         try:
-            out = subprocess.run(['find', conf['sim_root'], '-type', 'f', '-flags', '+dataless', '-size', '-1000M'],
-                                 capture_output=True, text=True, timeout=120).stdout.splitlines()
-        except Exception: out = []
-        n = 0
-        for p in out:
-            try:
-                subprocess.run(['head', '-c', '1', p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300); n += 1
-            except Exception: pass
-        if out: log('downloaded', n, 'of', len(out), 'cloud-only library files')
+            files = cloud_only(conf['sim_root'], 1 << 30)
+            if files: log('downloaded %d of %d cloud-only library files' % (download_all(files), len(files)))
+        except Exception as e: log('download failed', repr(e))
         time.sleep(600)
 
 
@@ -321,7 +435,8 @@ def project_context(conf, job, user):
         os.makedirs(pdir)
         wr(os.path.join(pdir, 'session-notes.md'), NOTES_TEMPLATE.format(date=time.strftime('%Y-%m-%d'), user=user))
         created = True; log('project created', name, 'for', user)
-    return {'project': name, 'pdir': pdir, 'write': bool(job.get('write')), 'admin': bool(job.get('admin')), 'created': created}, ''
+    return {'project': name, 'pdir': pdir, 'write': bool(job.get('write')), 'admin': bool(job.get('admin')), 'created': created,
+            'summary': os.path.basename(summary_path(pdir))}, ''
 
 
 def handle(conf, job):
@@ -330,14 +445,21 @@ def handle(conf, job):
     log('turn', user, thread, job.get('project') or '-', repr(job.get('text', ''))[:80])
     t0 = time.time()
 
-    def tick(sec):
-        try: post(conf, {'action': 'sim_progress', 'threadId': thread, 'progress': 'Working, %d min' % (sec // 60) if sec >= 60 else 'Working'}, 30)
+    def tick(text):
+        try: post(conf, {'action': 'sim_progress', 'threadId': thread, 'progress': text}, 30)
         except Exception as e: log('progress failed', repr(e))
 
     try:
         ctx, err = project_context(conf, job, user)
         if err: res = {'reply': err, 'session': job.get('sessionId'), 'usd': 0, 'error': True}
-        else: res = run_agent(conf, ws, user, job.get('text', ''), job.get('sessionId') or None, tick, ctx)
+        else:
+            # Files of the project that are still only in the cloud are downloaded first, smallest first, so that the
+            # agent does not wait for them file by file (it could: it inherits allow_downloads()).
+            files = cloud_only(ctx['pdir'], conf['prefetch_max_bytes']) if ctx.get('pdir') else []
+            if files:
+                tick('Downloading %d project files from Google Drive' % len(files))
+                log('project files downloaded: %d of %d' % (download_all(files, time.time() + conf['prefetch_s']), len(files)))
+            res = run_agent(conf, ws, user, job.get('text', ''), job.get('sessionId') or None, tick, ctx)
     except Exception as e:
         ctx = {}
         log('agent failed', repr(e)); res = {'reply': 'The simulation worker could not run this turn: %s' % e, 'session': job.get('sessionId'), 'usd': 0, 'error': True}
@@ -359,7 +481,8 @@ def handle(conf, job):
 
 def main():
     conf = load_conf()
-    log('worker', VERSION, 'on', socket.gethostname(), 'library', conf['sim_root'], 'gpu live' if conf['gpu']['live'] else 'gpu dry run')
+    log('worker', VERSION, 'on', socket.gethostname(), 'library', conf['sim_root'], 'gpu live' if conf['gpu']['live'] else 'gpu dry run',
+        'cloud downloads on' if allow_downloads() else 'cloud downloads off')
     threading.Thread(target=hydrate_loop, args=(conf,), daemon=True).start()
     last = time.time(); lib_sent, lib_at = None, 0
     while True:

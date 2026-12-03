@@ -20,7 +20,7 @@ Every call is `POST` with a JSON body `{action, token, ...}` (sent as `text/plai
 | `sim_send` | `text`, and `threadId`, or `project` (a project of `sim_list`; continues the account's conversation of it), or `newProject` (a new folder name) | `thread, worker, host` |
 | `sim_get` | `threadId` | `thread` (`id, project, title, state` pending, running or idle, `progress, messages, gpu, usd, archived`), `worker, host` |
 | `sim_list` | - | `projects` (`name, title, overall, progress, updated, summary, owner, write, pending`), `threads` (`id, project, title, state, updated`), `briefing`, `worker` (time the simulation computer was last seen), `host` |
-| `sim_summary` | `project`, or `briefing: true` | `html` (the project's PROJECT_SUMMARY.html, or ALL_PROJECTS_BRIEFING.html; null when there is none), `updated` |
+| `sim_summary` | `project`, or `briefing: true` | `html` (the project's summary, PROJECT_SUMMARY.html or an older PROJECT_SUMMARY_<x>.html, or ALL_PROJECTS_BRIEFING.html; null when there is none), `updated`, `name` (file name) |
 | `sim_file` | `threadId, id` (a figure or page of a reply) | `data` (base64), `type` |
 | `sim_admin` (administrators) | - | `worker, host, users, approvals` (GPU requests that wait), `deciding` |
 | `sim_approve` (administrators) | `id, approve` | - |

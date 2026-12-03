@@ -130,6 +130,9 @@ test('choosing a project works on it directly: one conversation, its summary, fi
   s.answer = () => ({ state: 'running', progress: 'Working, 3 min' });
   await expect(page.locator('#simStatus')).toHaveText('Working, 3 min...', { timeout: 8000 });
   s.threads.th1.state = 'pending';
+  s.answer = () => ({ state: 'running', progress: 'Working, 4 min, step 23: Run the fake-backend test' });   // the agent's current step
+  await expect(page.locator('#simStatus')).toHaveText('Working, 4 min, step 23: Run the fake-backend test...', { timeout: 8000 });
+  s.threads.th1.state = 'pending';
   s.answer = (t) => ({ state: 'idle', progress: '', usd: 0.21,
     messages: t.messages.concat([{ role: 'assistant', text: 'Notes loaded: session-notes.md, PROJECT_SUMMARY.html.\n\nO1 box: **Lx 4.14 um**.', at: 2, seconds: 95, usd: 0.21,
       files: [{ name: 'out/map.png', id: 'f1' }, { name: 'out/prerun_v1.html', id: 'p1' }], outputs: [{ name: 'out/O1.npz', bytes: 1000 }] }]),
@@ -230,6 +233,13 @@ test('the Simulation tab in Chinese', async ({ page, backend }) => {
   await expect(page.locator('#simStatus')).toHaveText('排队中...');
   s.answer = () => ({ state: 'running', progress: 'Working, 2 min' });
   await expect(page.locator('#simStatus')).toHaveText('运行中，2 分钟...', { timeout: 8000 });
+  const next = (progress) => { s.threads.th1.state = 'pending'; s.answer = () => ({ state: 'running', progress }); };
+  next('Working, step 4: Read the project notes');
+  await expect(page.locator('#simStatus')).toHaveText('运行中，第 4 步：Read the project notes...', { timeout: 8000 });
+  next('Working, 3 min, step 12: Test the run');
+  await expect(page.locator('#simStatus')).toHaveText('运行中，3 分钟，第 12 步：Test the run...', { timeout: 8000 });
+  next('Downloading 5 project files from Google Drive');
+  await expect(page.locator('#simStatus')).toHaveText('正在从 Google Drive 下载 5 个项目文件...', { timeout: 8000 });
   await expect(page.locator('#simMessages .msg.user .bubble')).toHaveText('继续');
 });
 
