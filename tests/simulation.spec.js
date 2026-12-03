@@ -105,12 +105,22 @@ test('choosing a project works on it directly: one conversation, its summary, fi
   await expect(page.locator('#simInfo .simprog')).toHaveCount(2);
   await expect(page.locator('#simMessages .notice')).toContainText('it reads the notes and the summary of this project first');
   expect(await page.locator('select#simThreads, select#simProject').count()).toBe(0);          // no conversation list
-  // The summary of the project, read from Google Drive.
-  await page.click('#simSumBtn');
+  // The summary of the project is shown in the page, read from Google Drive; full screen on request; it can be hidden.
+  await expect(page.frameLocator('#simSumFrame').locator('#h')).toHaveText('JPCM_Review_Sims: project summary');
+  expect(await page.locator('#simSumFrame').getAttribute('sandbox')).toBe('allow-scripts allow-popups');
+  await expect(page.locator('#simSumBtn')).toHaveText('Hide summary');
+  await page.click('#simSumBig');
   await expect(page.frameLocator('#simPageFrame').locator('#h')).toHaveText('JPCM_Review_Sims: project summary');
   await expect(page.locator('#simPageName')).toHaveText('JPCM_Review_Sims / PROJECT_SUMMARY.html');
   await page.click('#simPageClose');
   await expect(page.locator('#simPage')).toBeHidden();
+  await page.click('#simSumBtn');
+  await expect(page.locator('#simSumPanel')).toBeHidden();
+  await expect(page.locator('#simSumBtn')).toHaveText('Show summary');
+  await page.click('#simSumBtn');
+  await expect(page.locator('#simSumPanel')).toBeVisible();
+  const sums = () => backend.callsOf('sim_summary').filter((c) => c.project === 'JPCM_Review_Sims').length;
+  expect(sums()).toBe(1);                                                                    // shown again from this session's copy
   // A message goes to this project.
   await page.fill('#simPrompt', 'continue');
   await page.click('#simSend');
@@ -126,6 +136,7 @@ test('choosing a project works on it directly: one conversation, its summary, fi
     gpu: [{ id: 'th1:xab', name: 'xab', est_cny: 26, budget_cny: 31.2, state: 'needs_approval', note: 'Waits for the owner.' }] });
   const reply = page.locator('#simMessages .msg.assistant .bubble');
   await expect(reply.locator('.md strong')).toHaveText('Lx 4.14 um', { timeout: 8000 });
+  await expect.poll(sums).toBe(2);                                                           // read again after the reply
   await expect(reply.locator('img.simfig')).toHaveJSProperty('naturalWidth', 1);
   await expect(reply.locator('.meta').last()).toHaveText('1 min 35 s$0.210');
   await expect(page.locator('#simGpu tr').nth(1)).toHaveText('xab26.00 CNY31.20 CNYWaiting for approvalWaits for the owner.');
@@ -148,6 +159,7 @@ test('choosing a project works on it directly: one conversation, its summary, fi
   await page.locator('#simProjects .simcard').nth(0).click();
   await expect(page.locator('#simMessages .msg')).toHaveCount(0);
   await expect(page.locator('#simSumBtn')).toBeVisible();
+  await expect(page.locator('#simSumState')).toHaveText('This project has no PROJECT_SUMMARY.html yet.');
 });
 
 test('a new project gets a name and starts its own conversation', async ({ page, backend }) => {
@@ -211,7 +223,8 @@ test('the Simulation tab in Chinese', async ({ page, backend }) => {
   await expect(page.locator('#simProjects .simcard').nth(1).locator('.simprog').first()).toHaveText('CPU items: 9 of 9 (100 %)');   // the project's own words
   await page.locator('#simProjects .simcard').nth(1).click();
   await expect(page.locator('#simTitle')).toHaveText('JPCM_Review_Sims');
-  await expect(page.locator('#simSumBtn')).toHaveText('项目总结');
+  await expect(page.locator('#simSumBtn')).toHaveText('隐藏总结');
+  await expect(page.locator('#simSumBig')).toHaveText('全屏');
   await page.fill('#simPrompt', '继续');
   await page.click('#simSend');
   await expect(page.locator('#simStatus')).toHaveText('排队中...');
@@ -233,7 +246,9 @@ test('the projects on a phone: one column, buttons large enough to tap', async (
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   for (const id of ['#simNewBtn', '#simBrief']) expect((await page.locator(id).boundingBox()).height).toBeGreaterThanOrEqual(44);
   await cards.nth(1).click();
-  for (const id of ['#simBack', '#simSumBtn', '#simSend']) expect((await page.locator(id).boundingBox()).height).toBeGreaterThanOrEqual(44);
+  await expect(page.locator('#simSumFrame')).toBeVisible();
+  for (const id of ['#simBack', '#simSumBtn', '#simSumBig', '#simSend']) expect((await page.locator(id).boundingBox()).height).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
 test('a server from before the projects is reported instead of an empty list', async ({ page, backend }) => {

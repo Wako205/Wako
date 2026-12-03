@@ -126,6 +126,9 @@
   .siminfo { margin-bottom:6px; }
   .siminfo .simprog { display:inline-block; width:min(100%, 260px); margin-right:16px; vertical-align:top; }
   .simpagebtn { margin-top:8px; display:block; }
+  .simsum { margin-bottom:10px; }
+  .simsum iframe { display:block; width:100%; height:62vh; border:1px solid var(--line); border-radius:8px; background:#fff; }
+  @media (max-width: 600px) { .simsum iframe { height:55vh; } }
   .simpage { position:fixed; inset:0; z-index:60; background:var(--bg); display:flex; flex-direction:column; padding:10px 12px; }
   .simpage iframe { flex:1; width:100%; border:1px solid var(--line); border-radius:8px; background:#fff; }
   body.simpageopen { overflow:hidden; }
@@ -368,8 +371,13 @@
       </div>
       <!-- One project: its progress and its conversation -->
       <div id="simProj" class="hidden">
-        <div class="row simbar"><button class="ghost small" id="simBack">Projects</button><h2 id="simTitle" style="margin:0;min-width:0;overflow-wrap:anywhere"></h2><span class="sp"></span><button class="ghost small" id="simSumBtn">Project summary</button></div>
+        <div class="row simbar"><button class="ghost small" id="simBack">Projects</button><h2 id="simTitle" style="margin:0;min-width:0;overflow-wrap:anywhere"></h2><span class="sp"></span><button class="ghost small" id="simSumBtn">Hide summary</button></div>
         <div id="simInfo" class="siminfo"></div>
+        <!-- The project's PROJECT_SUMMARY.html, shown in the page and reloaded after each reply -->
+        <div id="simSumPanel" class="simsum hidden">
+          <div class="row simbar"><span class="status" id="simSumState"></span><span class="sp"></span><button class="ghost small" id="simSumBig">Full screen</button></div>
+          <iframe id="simSumFrame" title="Project summary" sandbox="allow-scripts allow-popups"></iframe>
+        </div>
         <div id="simNewRow" class="hidden">
           <label for="simNewName">Project name</label>
           <input type="text" id="simNewName" maxlength="40" autocomplete="off" spellcheck="false" placeholder="for example Nanotube_SW">
@@ -616,7 +624,8 @@ function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
 function setStatus(el, msg, isErr) { el.textContent = msg || ''; el.classList.toggle('err', !!isErr); }
 /** New element; text is set as textContent, never parsed as HTML. */
 const sim = { view: 'home', project: null, isNew: false, projects: [], threads: [], briefing: false, id: null, thread: null,
-              timer: null, imgs: {}, pages: {}, shown: '', since: 0, worker: 0, host: '' };   // Simulation tab
+              timer: null, imgs: {}, pages: {}, shown: '', since: 0, worker: 0, host: '',
+              sums: {}, sumLoading: {}, sumTimers: [], replies: null };   // Simulation tab
 function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
 function b64(bytes) {
   let s = '';
@@ -4176,8 +4185,10 @@ function simTab() {
 function simReset() {
   clearTimeout(sim.timer);
   Object.values(sim.imgs).forEach((u) => { if (typeof u === 'string') URL.revokeObjectURL(u); });
+  sim.sumTimers.forEach(clearTimeout);
   Object.assign(sim, { view: 'home', project: null, isNew: false, projects: [], threads: [], briefing: false, id: null, thread: null,
-                       imgs: {}, pages: {}, shown: '', since: 0, worker: 0, host: '' });
+                       imgs: {}, pages: {}, shown: '', since: 0, worker: 0, host: '', sums: {}, sumLoading: {}, sumTimers: [], replies: null });
+  $('simSumFrame').srcdoc = ''; $('simSumPanel').classList.add('hidden');
   ['simMessages', 'simGpu', 'simProjects', 'simApprovals', 'simInfo'].forEach((id) => { $(id).textContent = ''; });
   $('simPrompt').value = ''; $('simNewName').value = '';
   ['simStatus', 'simHomeStatus', 'simAdminStatus'].forEach((id) => setStatus($(id), ''));
@@ -4240,6 +4251,7 @@ function simRenderInfo() {
   const box = $('simInfo'); box.textContent = '';
   const p = sim.projects.find((x) => x.name === sim.project);
   $('simSumBtn').hidden = sim.isNew || !(p && p.summary);
+  simSumShow();
   if (!p) return;
   if (p.overall) { const o = el('div', 'ov', p.overall); o.dataset.noi18n = '1'; box.appendChild(o); }
   simProgress(box, p);
@@ -4247,7 +4259,8 @@ function simRenderInfo() {
 }
 /** Opens a project (or, with isNew, the form of a new one) and its conversation. */
 function simOpenProject(name, isNew) {
-  Object.assign(sim, { view: 'proj', project: isNew ? null : name, isNew: !!isNew, shown: '' });
+  sim.sumTimers.forEach(clearTimeout);
+  Object.assign(sim, { view: 'proj', project: isNew ? null : name, isNew: !!isNew, shown: '', replies: null, sumTimers: [] });
   const t = $('simTitle');
   if (isNew) { delete t.dataset.noi18n; t.textContent = 'New project'; } else { t.dataset.noi18n = '1'; t.textContent = name; }
   $('simNewRow').classList.toggle('hidden', !isNew);
@@ -4258,7 +4271,7 @@ function simOpenProject(name, isNew) {
   if (isNew) $('simNewName').focus();
 }
 function simGoHome() {
-  clearTimeout(sim.timer);
+  clearTimeout(sim.timer); sim.sumTimers.forEach(clearTimeout);
   Object.assign(sim, { view: 'home', project: null, isNew: false, id: null, thread: null, shown: '', since: 0 });
   simShowView(); simShow();
 }
@@ -4296,7 +4309,7 @@ function simClosePage() {
   if ($('simPage').classList.contains('hidden')) return;
   $('simPage').classList.add('hidden'); $('simPageFrame').srcdoc = ''; document.body.classList.remove('simpageopen');
 }
-/** The PROJECT_SUMMARY.html of a project, or (project null) the briefing of all projects, read from Google Drive. */
+/** The briefing of all projects, read from Google Drive, in front of the page. */
 async function simSummary(project) {
   const st = $(project ? 'simStatus' : 'simHomeStatus');
   setStatus(st, 'Loading the summary...');
@@ -4307,12 +4320,52 @@ async function simSummary(project) {
     simShowPage(project ? project + ' / PROJECT_SUMMARY.html' : 'ALL_PROJECTS_BRIEFING.html', d.html);
   } catch (e) { setStatus(st, e.message, true); }
 }
+/** Whether the summary of a project is shown in the page (it is unless hidden for that project on this device). */
+function simSumWanted(name) { return lsGet('mp_simsum_hide_' + name) !== '1'; }
+/** The project's PROJECT_SUMMARY.html in the page: from this session's copy at once, then from Google Drive when asked. */
+function simSumShow() {
+  const p = sim.projects.find((x) => x.name === sim.project);
+  const has = !sim.isNew && !!(p && p.summary), on = has && simSumWanted(sim.project);
+  $('simSumPanel').classList.toggle('hidden', !on);
+  $('simSumBtn').textContent = on ? 'Hide summary' : 'Show summary';
+  if (!on) return;
+  const c = sim.sums[sim.project];
+  if (c && c.html) { if ($('simSumFrame').dataset.shown !== sim.project + '|' + c.updated) simSumPut(sim.project, c); }
+  else if (!c) simSumLoad(sim.project);
+}
+function simSumPut(name, c) {
+  $('simSumFrame').srcdoc = c.html; $('simSumFrame').dataset.shown = name + '|' + c.updated;
+  setStatus($('simSumState'), c.updated ? 'Summary updated ' + new Date(c.updated).toLocaleString() : '');
+}
+async function simSumLoad(name) {
+  if (sim.sumLoading[name]) return;                     // one request at a time per project
+  sim.sumLoading[name] = true;
+  if (!sim.sums[name]) setStatus($('simSumState'), 'Loading the summary...');
+  try {
+    const d = await api({ action: 'sim_summary', token, project: name }, 120000);
+    const c = { html: d.html, updated: d.updated || 0 }, old = sim.sums[name];
+    sim.sums[name] = c;
+    if (sim.project !== name || sim.view !== 'proj') return;
+    if (!c.html) { $('simSumFrame').srcdoc = ''; setStatus($('simSumState'), 'This project has no PROJECT_SUMMARY.html yet.', true); return; }
+    if (!old || old.updated !== c.updated || $('simSumFrame').dataset.shown !== name + '|' + c.updated) simSumPut(name, c);
+  } catch (e) { if (sim.project === name) setStatus($('simSumState'), e.message, true); }
+  finally { delete sim.sumLoading[name]; }
+}
+/** After a reply the assistant may have updated the summary: read it again now and once Google Drive has synced it. */
+function simSumRefresh(name) {
+  sim.sumTimers.forEach(clearTimeout);
+  sim.sumTimers = [0, 60000].map((ms) => setTimeout(() => { if (sim.project === name && simSumWanted(name)) simSumLoad(name); }, ms));
+}
 function simRender() {
   const t = sim.thread, box = $('simMessages');
   const key = t ? [t.id, t.messages.length, t.state, t.progress, (t.gpu || []).map((g) => g.name + g.state).join()].join('|') : 'none|' + sim.project + '|' + sim.isNew;
   if (simBusy()) setStatus($('simStatus'), t.state === 'pending' ? 'Queued...' : (t.progress || 'Working') + '...');
   else if (!$('simStatus').classList.contains('err')) setStatus($('simStatus'), '');
   if (key === sim.shown) return;
+  // A new reply (not the ones already there when the conversation was opened): the summary may have changed.
+  const replies = t ? t.messages.filter((m) => m.role !== 'user').length : 0;
+  if (sim.replies !== null && replies > sim.replies && sim.project) simSumRefresh(sim.project);
+  sim.replies = replies;
   sim.shown = key; box.textContent = '';
   if (!t) box.appendChild(el('div', 'notice', sim.isNew ? 'Describe the new project: the question, the geometry, the material, the field and what to measure. The assistant creates the folder, the plan and the summary.'
     : 'Tell the assistant what to do next, or just "continue": it reads the notes and the summary of this project first and picks up the open items.'));
@@ -4435,7 +4488,11 @@ $('simSend').onclick = simSendMessage;
 $('simPrompt').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); simSendMessage(); } });
 $('simNewBtn').onclick = () => simOpenProject(null, true);
 $('simBack').onclick = simGoHome;
-$('simSumBtn').onclick = () => simSummary(sim.project);
+$('simSumBtn').onclick = () => {
+  const on = !simSumWanted(sim.project);
+  lsSet('mp_simsum_hide_' + sim.project, on ? '0' : '1'); simSumShow();
+};
+$('simSumBig').onclick = () => { const c = sim.sums[sim.project]; if (c && c.html) simShowPage(sim.project + ' / PROJECT_SUMMARY.html', c.html); };
 $('simBrief').onclick = () => simSummary(null);
 $('simPageClose').onclick = simClosePage;
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') simClosePage(); });
@@ -4813,6 +4870,7 @@ offLoadIndex().then(renderNet);
     'Claude writes the listening script in this language.': 'Claude 会直接用这种语言写朗读稿。',
     'Simulation': '仿真', 'Sim': '仿真', 'Projects': '项目', 'New project': '新项目', 'All projects briefing': '全部项目简报',
     'Project summary': '项目总结', 'Project name': '项目名称', 'Close': '关闭', 'Simulation service': '仿真服务',
+    'Hide summary': '隐藏总结', 'Show summary': '显示总结', 'Full screen': '全屏',
     '3 to 40 letters, digits, _ or -, starting with a letter. It becomes the folder name in the simulation library.': '3 到 40 个字母、数字、_ 或 -，以字母开头。它会成为仿真文件夹里的文件夹名。',
     'What to do next in this project, or just "continue". Enter to send, Shift+Enter for a new line.': '这个项目下一步要做什么，或者只写"继续"。Enter 发送，Shift+Enter 换行。',
     "The assistant works on your Mac mini in the folder of this project. It first reads the project's notes and summary, then continues: CPU models run there; GPU jobs above a budget of 30 CNY wait for your approval in the Admin tab. It records what it did in the project's session-notes.md and updates the summary. A reply takes 1 to 25 min; you may close this page and come back.": '助手在你的 Mac mini 上、在这个项目的文件夹里工作。它先读项目的笔记和总结，再接着做：CPU 模型直接在那里算；预算超过 30 CNY 的 GPU 任务要等你在「后台」里批准。做完的事会记进项目的 session-notes.md，并更新总结。一次回复需要 1 到 25 分钟，可以关闭页面稍后再来。',
