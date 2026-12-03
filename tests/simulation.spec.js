@@ -6,7 +6,7 @@ const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwA
 function simBackend(backend, opts = {}) {
   const s = { threads: {}, n: 0, worker: 'worker' in opts ? opts.worker : Date.now(), answer: null, approvals: [], library: opts.library || [] };
   backend.sim = true;
-  backend.on('sim_list', () => ({ threads: Object.values(s.threads).map((t) => ({ id: t.id, username: t.username, title: t.title, state: t.state, updated: 1 })), worker: s.worker, library: s.library }));
+  backend.on('sim_list', () => ({ threads: Object.values(s.threads).map((t) => ({ id: t.id, username: t.username, title: t.title, state: t.state, updated: 1, base: t.base })), worker: s.worker, library: s.library }));
   backend.on('sim_send', (b) => {
     let t = b.threadId && s.threads[b.threadId];
     if (!t) { t = { id: 'th' + (++s.n), username: 'tester', title: b.text.slice(0, 60), state: 'idle', progress: '', messages: [], gpu: [], usd: 0, base: b.base || '' }; s.threads[t.id] = t; }
@@ -41,7 +41,7 @@ test('a request is sent, waits, and the reply arrives with its figure, files, co
   await login(page);
   await page.click('#tabSim');
   await expect(page.locator('#simWorker')).toHaveText('The simulation computer is online.');
-  await expect(page.locator('#simMessages .notice')).toContainText('A new project: describe the simulation.');
+  await expect(page.locator('#simMessages .notice')).toContainText('A new project: describe the simulation (geometry');
   await page.fill('#simPrompt', 'Absorption map of YIG 200 nm on GGG, 5.55 to 5.565 GHz');
   await page.click('#simSend');
   await expect(page.locator('#simStatus')).toHaveText('Queued...');
@@ -66,16 +66,17 @@ test('a request is sent, waits, and the reply arrives with its figure, files, co
   await expect(page.locator('#simGpu tr').nth(1)).toHaveText('xab26.00 CNY31.20 CNYWaiting for approvalWaits for the owner.');
   await expect(page.locator('#simGpu tr').nth(2)).toContainText('Accepted (test mode, nothing submitted)');
   expect(backend.callsOf('sim_file')).toHaveLength(1);
-  // A follow-up goes to the same conversation; New simulation starts another one.
+  // A follow-up goes to the same conversation; New conversation starts another one.
   await page.fill('#simPrompt', 'Now at 0.37 T');
   await page.press('#simPrompt', 'Enter');
   await expect.poll(() => backend.callsOf('sim_send').length).toBe(2);
   expect(backend.callsOf('sim_send')[1]).toMatchObject({ threadId: 'th1', text: 'Now at 0.37 T' });
-  await page.click('#simNew');
+  await page.selectOption('#simThreads', '');
   await expect(page.locator('#simMessages .msg')).toHaveCount(0);
   await page.fill('#simPrompt', 'Another one');
   await page.click('#simSend');
-  await expect(page.locator('#simThreads option')).toHaveText(['New project', 'Another one', 'Absorption map of YIG 200 nm on GGG, 5.55 to 5.565 GHz']);
+  await expect(page.locator('#simThreads option')).toHaveText(['New conversation', 'Another one', 'Absorption map of YIG 200 nm on GGG, 5.55 to 5.565 GHz']);
+  await expect(page.locator('#simProject option')).toHaveText(['New project']);
   await page.selectOption('#simThreads', 'th1');
   await expect(page.locator('#simMessages .msg')).toHaveCount(3);
   expect(backend.callsOf('sim_file')).toHaveLength(1);                         // the figure is not fetched again
@@ -122,7 +123,9 @@ test('the Simulation tab in Chinese', async ({ page, backend }) => {
   await expect(page.locator('#tabSim')).toHaveText('仿真');
   await page.click('#tabSim');
   await expect(page.locator('#simWorker')).toHaveText('仿真电脑在线。');
-  await expect(page.locator('#simNew')).toHaveText('新仿真');
+  await expect(page.locator('#simProject option').first()).toHaveText('新项目');
+  await expect(page.locator('#simThreads option').first()).toHaveText('新会话');
+  await expect(page.locator('label[for="simProject"]')).toHaveText('项目');
   await page.fill('#simPrompt', '继续 XAB，B = 10 mT');
   await page.click('#simSend');
   await expect(page.locator('#simStatus')).toHaveText('排队中...');
@@ -131,33 +134,46 @@ test('the Simulation tab in Chinese', async ({ page, backend }) => {
   await expect(page.locator('#simMessages .msg.user .bubble')).toHaveText('继续 XAB，B = 10 mT');
 });
 
-test('a conversation starts as a new project or continues a project or run of the library', async ({ page, backend }) => {
-  simBackend(backend, { library: [{ name: 'CoherentPhonon_Series', runs: [] }, { name: 'JPCM_Review_Sims', runs: ['L2_param', 'V1_single'] }] });
+test('work is organised by project: a new project, or a project of the library with its own conversations', async ({ page, backend }) => {
+  const s = simBackend(backend, { library: [{ name: 'CoherentPhonon_Series', runs: ['C6_sweep'] }, { name: 'JPCM_Review_Sims', runs: ['L2_param', 'V1_single'] }] });
+  s.threads.old = { id: 'old', username: 'tester', title: 'XAB at 12 mT', state: 'idle', progress: '', gpu: [], usd: 0, base: 'JPCM_Review_Sims/runs/L2_param',
+                    messages: [{ role: 'user', text: 'XAB at 12 mT', at: 1 }, { role: 'assistant', text: 'Done.', at: 2 }] };
   await login(page);
   await page.click('#tabSim');
-  await expect(page.locator('#simThreads option')).toHaveText(['New project', 'CoherentPhonon_Series', 'JPCM_Review_Sims', 'JPCM_Review_Sims / L2_param', 'JPCM_Review_Sims / V1_single']);
-  expect(await page.locator('#simThreads optgroup').evaluateAll((g) => g.map((x) => x.label))).toEqual(['Continue: CoherentPhonon_Series', 'Continue: JPCM_Review_Sims']);
-  await page.selectOption('#simThreads', 'base:JPCM_Review_Sims/runs/L2_param');
-  await expect(page.locator('#simMessages .notice')).toHaveText('This conversation will continue the project chosen above. Describe what to do next.');
-  await page.fill('#simPrompt', 'Same box, B = 10 mT');
+  await expect(page.locator('#simProject option')).toHaveText(['New project', 'CoherentPhonon_Series', 'JPCM_Review_Sims']);   // projects only, no runs
+  await expect(page.locator('#simThreads option')).toHaveText(['New conversation']);
+  await expect(page.locator('#simMessages .notice')).toContainText('A new project: describe the simulation');
+  // A project of the library opens its most recent conversation.
+  await page.selectOption('#simProject', 'JPCM_Review_Sims');
+  await expect(page.locator('#simThreads option')).toHaveText(['New conversation', 'XAB at 12 mT']);
+  await expect(page.locator('#simThreads')).toHaveValue('old');
+  await expect(page.locator('#simMessages .status')).toHaveText('Continues the library project: JPCM_Review_Sims/runs/L2_param');
+  await expect(page.locator('#simMessages .msg')).toHaveCount(2);
+  await page.fill('#simPrompt', 'And 14 mT');
   await page.click('#simSend');
   await expect.poll(() => backend.callsOf('sim_send').length).toBe(1);
-  expect(backend.callsOf('sim_send')[0]).toMatchObject({ base: 'JPCM_Review_Sims/runs/L2_param', text: 'Same box, B = 10 mT' });
-  await expect(page.locator('#simThreads')).toHaveValue('th1');
-  await expect(page.locator('#simMessages .status')).toHaveText('Continues the library project: JPCM_Review_Sims/runs/L2_param');
-  expect(await page.locator('#simThreads optgroup').last().evaluate((g) => g.label)).toBe('Conversations');
-  await page.fill('#simPrompt', 'And 12 mT');                                       // a follow-up carries no starting point
+  expect(backend.callsOf('sim_send')[0]).toMatchObject({ threadId: 'old', text: 'And 14 mT' });
+  expect(backend.callsOf('sim_send')[0].base).toBeUndefined();
+  // A project without a conversation starts one that continues it.
+  await page.selectOption('#simProject', 'CoherentPhonon_Series');
+  await expect(page.locator('#simThreads option')).toHaveText(['New conversation']);
+  await expect(page.locator('#simMessages .notice')).toContainText('This project continues: describe what to do next.');
+  await page.fill('#simPrompt', 'Detuning sweep at 6 GHz');
   await page.click('#simSend');
   await expect.poll(() => backend.callsOf('sim_send').length).toBe(2);
-  expect(backend.callsOf('sim_send')[1].base).toBeUndefined();
-  await page.click('#simNew');                                                      // a new project: no starting point either
-  await expect(page.locator('#simThreads')).toHaveValue('');
+  expect(backend.callsOf('sim_send')[1]).toMatchObject({ base: 'CoherentPhonon_Series', text: 'Detuning sweep at 6 GHz' });
+  expect(backend.callsOf('sim_send')[1].threadId).toBeUndefined();
+  await expect(page.locator('#simThreads option')).toHaveText(['New conversation', 'Detuning sweep at 6 GHz']);
+  await expect(page.locator('#simThreads')).toHaveValue('th1');
+  // A new project has no starting point.
+  await page.selectOption('#simProject', '');
+  await expect(page.locator('#simMessages .msg')).toHaveCount(0);
   await page.fill('#simPrompt', 'A new nanotube');
   await page.click('#simSend');
   await expect.poll(() => backend.callsOf('sim_send').length).toBe(3);
   expect(backend.callsOf('sim_send')[2].base).toBeUndefined();
   expect(backend.callsOf('sim_send')[2].threadId).toBeUndefined();
-  await page.click('#langBtn');
-  expect(await page.locator('#simThreads optgroup').first().evaluate((g) => g.label)).toBe('继续：CoherentPhonon_Series');
-  await expect(page.locator('#simThreads option').first()).toHaveText('新项目');
+  await page.selectOption('#simProject', 'JPCM_Review_Sims');                       // back: the conversation of that project again
+  await expect(page.locator('#simThreads')).toHaveValue('old');
+  await expect(page.locator('#simMessages .msg')).toHaveCount(3);
 });

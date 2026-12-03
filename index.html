@@ -337,8 +337,10 @@
     <!-- Simulation: a chat with the agent on the administrator's computer (accounts the administrator enabled) -->
     <section id="simView" class="hidden">
       <div class="row" style="margin-bottom:8px">
-        <select id="simThreads" aria-label="Conversation" style="flex:1;min-width:0"></select>
-        <button class="ghost small" id="simNew">New simulation</button>
+        <label for="simProject" style="margin:0">Project</label>
+        <select id="simProject" style="flex:1;min-width:140px"></select>
+        <label for="simThreads" style="margin:0">Conversation</label>
+        <select id="simThreads" style="flex:2;min-width:160px"></select>
       </div>
       <p class="status" id="simWorker"></p>
       <div id="simMessages"></div>
@@ -578,7 +580,7 @@ function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return n
 function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
 function setStatus(el, msg, isErr) { el.textContent = msg || ''; el.classList.toggle('err', !!isErr); }
 /** New element; text is set as textContent, never parsed as HTML. */
-const sim = { id: null, thread: null, list: [], library: [], base: '', timer: null, imgs: {}, shown: '', since: 0 };   // Simulation tab
+const sim = { id: null, thread: null, list: [], library: [], project: '', timer: null, imgs: {}, shown: '', since: 0 };   // Simulation tab
 function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
 function b64(bytes) {
   let s = '';
@@ -4136,8 +4138,8 @@ function simTab() {
 function simReset() {
   clearTimeout(sim.timer);
   Object.values(sim.imgs).forEach((u) => { if (typeof u === 'string') URL.revokeObjectURL(u); });
-  sim.id = null; sim.thread = null; sim.list = []; sim.library = []; sim.base = ''; sim.imgs = {}; sim.shown = ''; sim.since = 0;
-  ['simMessages', 'simGpu', 'simThreads', 'simApprovals'].forEach((id) => { $(id).textContent = ''; });
+  sim.id = null; sim.thread = null; sim.list = []; sim.library = []; sim.project = ''; sim.imgs = {}; sim.shown = ''; sim.since = 0;
+  ['simMessages', 'simGpu', 'simThreads', 'simProject', 'simApprovals'].forEach((id) => { $(id).textContent = ''; });
   $('simPrompt').value = '';
   ['simStatus', 'simWorker', 'simAdminStatus'].forEach((id) => setStatus($(id), ''));
   $('tabSim').hidden = true; $('tabSim').classList.add('hidden');
@@ -4164,13 +4166,13 @@ function simFigure(threadId, f) {
 }
 function simRender() {
   const t = sim.thread, box = $('simMessages');
-  const key = t ? [t.id, t.messages.length, t.state, t.progress, (t.gpu || []).map((g) => g.name + g.state).join()].join('|') : 'none|' + sim.base;
+  const key = t ? [t.id, t.messages.length, t.state, t.progress, (t.gpu || []).map((g) => g.name + g.state).join()].join('|') : 'none|' + sim.project;
   if (simBusy()) setStatus($('simStatus'), t.state === 'pending' ? 'Queued...' : (t.progress || 'Working') + '...');
   else if (!$('simStatus').classList.contains('err')) setStatus($('simStatus'), '');
   if (key === sim.shown) return;
   sim.shown = key; box.textContent = '';
-  if (!t) box.appendChild(el('div', 'notice', sim.base ? 'This conversation will continue the project chosen above. Describe what to do next.'
-    : 'A new project: describe the simulation. To continue an existing project, choose it in the list above. Each conversation keeps its own folder of scripts and results.'));
+  if (!t) box.appendChild(el('div', 'notice', sim.project ? 'This project continues: describe what to do next. The assistant first reads the notes, scripts and results of the project.'
+    : 'A new project: describe the simulation (geometry, material, field, what to measure). To continue an existing project, choose it under Project.'));
   else if (t.base) {
     const b = el('div', 'status'); b.appendChild(el('span', null, 'Continues the library project:')); b.appendChild(document.createTextNode(' '));
     const n = el('span', null, t.base); n.dataset.noi18n = '1'; b.appendChild(n); box.appendChild(b);
@@ -4208,26 +4210,22 @@ function simRender() {
   }
   box.scrollTop = box.scrollHeight;
 }
-/** The list: a new project, the projects and runs of the library to continue, and the conversations so far. */
+/** The project of a conversation: the library project it continues (a run counts as its project), or '' for a new project. */
+function simProjectOf(x) { return String(x.base || '').split('/')[0]; }
+/** Two lists: the projects (a new one, or one of the library), and the conversations of the chosen project. */
 function simRenderList() {
-  const sel = $('simThreads'); sel.textContent = '';
-  const o0 = el('option', null, 'New project'); o0.value = ''; sel.appendChild(o0);
-  sim.library.forEach((p) => {
-    const g = el('optgroup'); g.label = 'Continue: ' + p.name;
-    const add = (text, value) => { const o = el('option', null, text); o.value = 'base:' + value; o.dataset.noi18n = '1'; g.appendChild(o); };
-    add(p.name, p.name);
-    (p.runs || []).forEach((r) => add(p.name + ' / ' + r, p.name + '/runs/' + r));
-    sel.appendChild(g);
+  const ps = $('simProject'), cs = $('simThreads');
+  ps.textContent = ''; cs.textContent = '';
+  const p0 = el('option', null, 'New project'); p0.value = ''; ps.appendChild(p0);
+  sim.library.forEach((p) => { const o = el('option', null, p.name); o.value = p.name; o.dataset.noi18n = '1'; ps.appendChild(o); });
+  ps.value = sim.project;
+  if (ps.selectedIndex < 0) { sim.project = ''; ps.value = ''; }
+  const c0 = el('option', null, 'New conversation'); c0.value = ''; cs.appendChild(c0);
+  sim.list.filter((x) => simProjectOf(x) === sim.project).forEach((x) => {
+    const o = el('option', null, (x.username && x.username !== username ? x.username + ': ' : '') + x.title); o.value = x.id; o.dataset.noi18n = '1'; cs.appendChild(o);
   });
-  if (sim.list.length) {
-    const g = el('optgroup'); g.label = 'Conversations';
-    sim.list.forEach((x) => {
-      const o = el('option', null, (x.username && x.username !== username ? x.username + ': ' : '') + x.title); o.value = x.id; o.dataset.noi18n = '1'; g.appendChild(o);
-    });
-    sel.appendChild(g);
-  }
-  sel.value = sim.id || (sim.base ? 'base:' + sim.base : '');
-  if (sel.selectedIndex < 0) sel.value = '';
+  cs.value = sim.id || '';
+  if (cs.selectedIndex < 0) cs.value = '';
 }
 /** The tab was opened: the list of conversations, and the open one again (its turn may have finished meanwhile). */
 async function simShow() {
@@ -4268,20 +4266,22 @@ async function simSendMessage() {
   if (!text || !token) return;
   const st = $('simStatus'); $('simSend').disabled = true; setStatus(st, 'Sending...');
   try {
-    const d = await api({ action: 'sim_send', token, threadId: sim.id || undefined, base: sim.id ? undefined : sim.base || undefined, text }, 60000);
-    $('simPrompt').value = ''; setStatus(st, ''); sim.base = '';
-    if (!sim.id) sim.list.unshift({ id: d.thread.id, username: d.thread.username, title: d.thread.title });
+    const d = await api({ action: 'sim_send', token, threadId: sim.id || undefined, base: sim.id ? undefined : sim.project || undefined, text }, 60000);
+    $('simPrompt').value = ''; setStatus(st, '');
+    if (!sim.id) sim.list.unshift({ id: d.thread.id, username: d.thread.username, title: d.thread.title, base: sim.project });
     sim.id = d.thread.id; sim.thread = d.thread; simRenderList(); simWorkerLine(d.worker); simRender(); simPoll();
   } catch (e) { setStatus(st, e.message, true); }
   $('simSend').disabled = false;
 }
 $('simSend').onclick = simSendMessage;
 $('simPrompt').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); simSendMessage(); } });
-$('simNew').onclick = () => { sim.base = ''; simOpen(null); $('simThreads').value = ''; $('simPrompt').focus(); };
-$('simThreads').onchange = () => {
-  const v = $('simThreads').value;
-  if (v.startsWith('base:')) { sim.base = v.slice(5); simOpen(null); } else { sim.base = ''; simOpen(v); }
+// Choosing a project opens its most recent conversation, or a new one.
+$('simProject').onchange = () => {
+  sim.project = $('simProject').value;
+  const latest = sim.list.find((x) => simProjectOf(x) === sim.project);
+  sim.id = latest ? latest.id : null; simRenderList(); simOpen(sim.id);
 };
+$('simThreads').onchange = () => simOpen($('simThreads').value || null);
 
 /** Admin: whether the simulation computer is connected, and the GPU requests that wait for approval. */
 async function loadSimAdmin() {
@@ -4654,12 +4654,12 @@ offLoadIndex().then(renderNet);
     'The document is already in this language: nothing is translated.': '文档已经是这种语言，不需要翻译。',
     'The selected chapters are translated first, then read aloud. Keep this page open meanwhile. Only these chapters are stored, so more chapters cannot be added to this item later.': '先翻译所选章节，再朗读。翻译期间请保持页面打开。只保存这些章节，之后不能再给这个条目添加章节。',
     'Claude writes the listening script in this language.': 'Claude 会直接用这种语言写朗读稿。',
-    'Simulation': '仿真', 'Sim': '仿真', 'New simulation': '新仿真', 'Conversation': '会话', 'Simulation service': '仿真服务',
+    'Simulation': '仿真', 'Sim': '仿真', 'Project': '项目', 'New conversation': '新会话', 'Conversation': '会话', 'Simulation service': '仿真服务',
     'Describe the simulation: geometry, material, field, what to measure. Or name a run of the library to continue. Enter to send, Shift+Enter for a new line.': '描述要做的仿真：几何、材料、磁场、要测量的量；或者写出要继续的已有运行。Enter 发送，Shift+Enter 换行。',
     "Requests run on the administrator's computer: CPU models there, GPU jobs on a cloud GPU. A GPU budget above 30 CNY in one conversation waits for the administrator's approval. Scripts and results are kept in the administrator's Google Drive. A reply takes 1 to 25 min; you may close this page and come back.": '请求在管理员的电脑上运行：CPU 模型直接在该电脑上算，GPU 任务提交到云端 GPU。一个会话的 GPU 预算超过 30 CNY 时，需要管理员批准。脚本和结果保存在管理员的 Google Drive。一次回复需要 1 到 25 分钟，可以关闭页面稍后再来。',
-    'A new project: describe the simulation. To continue an existing project, choose it in the list above. Each conversation keeps its own folder of scripts and results.': '新项目：请描述要做的仿真。要继续已有项目，请在上面的列表里选择。每个会话有自己的文件夹，保存脚本和结果。',
-    'This conversation will continue the project chosen above. Describe what to do next.': '这个会话将接着做上面选的项目。请描述下一步要做什么。',
-    'New project': '新项目', 'Conversations': '已有会话', 'Continues the library project:': '接着做书库里的项目：',
+    'A new project: describe the simulation (geometry, material, field, what to measure). To continue an existing project, choose it under Project.': '新项目：请描述要做的仿真（几何、材料、磁场、要测量的量）。要继续已有项目，请在「项目」里选择。',
+    'This project continues: describe what to do next. The assistant first reads the notes, scripts and results of the project.': '继续这个项目：请描述下一步要做什么。助手会先读这个项目的笔记、脚本和结果。',
+    'New project': '新项目', 'Continues the library project:': '所属项目：',
     'The simulation computer is online.': '仿真电脑在线。', 'The simulation computer is offline.': '仿真电脑离线。',
     'The simulation computer is offline. Messages wait until it is back.': '仿真电脑离线。消息会等到它恢复后处理。',
     'The simulation computer has not connected yet. Messages wait until it does.': '仿真电脑尚未连接。消息会等到它连接后处理。',
@@ -4766,7 +4766,7 @@ offLoadIndex().then(renderNet);
     ['Sleep timer: stops in ', '睡眠定时：停止于 '], ['Chapter search failed (', '查找章节失败（'], ['Claude could not look for chapters (', 'Claude 无法查找章节（'],
     ['Azure translation shown; the Claude step failed: ', '已显示 Azure 译文；Claude 步骤失败：'], ['Done. Revised by Claude', '完成。已由 Claude 修订'],
     ['Done. Missing paragraphs translated by Claude', '完成。漏译段落已由 Claude 补译'], ['Claude is translating ', 'Claude 正在翻译 '],
-    ['Continue: ', '继续：'], ['Translating part ', '正在翻译第 '], ['Offline storage: ', '离线存储：'], ['Recently played chapters: ', '最近播放的章节：'], ['Network error: ', '网络错误：'], ['Server error (HTTP ', '服务器错误（HTTP '],
+    ['Translating part ', '正在翻译第 '], ['Offline storage: ', '离线存储：'], ['Recently played chapters: ', '最近播放的章节：'], ['Network error: ', '网络错误：'], ['Server error (HTTP ', '服务器错误（HTTP '],
     ['Copy failed: ', '复制失败：'], ['All accounts: ', '全部账号：'], ['Delete audio of ', '删除音频：'], ['Download ', '下载 '], ['Shared by ', '分享者：'],
     ['Waiting for "', '等待"'], ['Playing a sample (', '正在试听（'], ['Preparing a sample of ', '正在准备试听：'], ['Saving chapter ', '正在保存第 '],
     ['Bookmark saved on this device only: ', '书签仅保存在此设备：'], ['You are offline. The chapters ', '当前离线。'], ['Not enough storage space: about ', '存储空间不足：约 '],

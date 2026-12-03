@@ -77,7 +77,7 @@ function simLoad_(file) { return JSON.parse(file.getBlob().getDataAsString()); }
 function simSave_(file, t) {
   t.updated = Date.now();
   file.setContent(JSON.stringify(t));
-  file.setDescription(JSON.stringify({ u: t.username, t: t.title, s: t.state, at: t.updated, usd: t.usd || 0 }));
+  file.setDescription(JSON.stringify({ u: t.username, t: t.title, s: t.state, at: t.updated, usd: t.usd || 0, b: t.base || '' }));
 }
 
 function simMine_(t, user) {
@@ -177,7 +177,7 @@ function simList_(req) {
     let d = null;
     try { d = JSON.parse(f.getDescription() || 'null'); } catch (e) {}
     if (!d || (d.u !== user && !(admin && req.all))) continue;
-    out.push({ id: name.slice(0, 36), username: d.u, title: d.t, state: d.s, updated: d.at, usd: d.usd || 0 });
+    out.push({ id: name.slice(0, 36), username: d.u, title: d.t, state: d.s, updated: d.at, usd: d.usd || 0, base: d.b || '' });
   }
   out.sort(function (x, y) { return y.updated - x.updated; });
   return { ok: true, threads: out.slice(0, 200), worker: simWorkerSeen_(), admin: admin, library: simProp_('sim_library') };
