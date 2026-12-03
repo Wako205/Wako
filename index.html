@@ -4358,8 +4358,12 @@ async function simShow() {
     const d = await api({ action: 'sim_list', token }, 60000);
     sim.projects = d.projects || []; sim.threads = d.threads || []; sim.briefing = !!d.briefing;
     simWorkerLine(d.worker, d.host);
-    if (sim.view === 'home') { simRenderHome(); setStatus($('simHomeStatus'), ''); }
-    else { simRenderInfo(); if (sim.id) await simOpen(sim.id); }
+    if (sim.view === 'home') {
+      simRenderHome();
+      // A server from before the projects (it lists runs of a library instead): say so until it is updated.
+      if (!d.projects && d.library) setStatus($('simHomeStatus'), 'The server does not list projects yet: it needs its update.', true);
+      else setStatus($('simHomeStatus'), '');
+    } else { simRenderInfo(); if (sim.id) await simOpen(sim.id); }
   } catch (e) { setStatus($(sim.view === 'home' ? 'simHomeStatus' : 'simStatus'), e.message, true); }
   simPoll();
 }
@@ -4820,6 +4824,7 @@ offLoadIndex().then(renderNet);
     'Older messages are kept in Google Drive (_sim/archive).': '更早的消息保存在 Google Drive（_sim/archive）。',
     'Loading the summary...': '正在读取总结...', 'This project has no PROJECT_SUMMARY.html yet.': '这个项目还没有 PROJECT_SUMMARY.html。',
     'There is no briefing of all projects yet.': '还没有全部项目简报。',
+    'The server does not list projects yet: it needs its update.': '服务器还不能列出项目：需要先更新服务器。',
     'Project name: 3 to 40 letters, digits, _ or -, starting with a letter.': '项目名称：3 到 40 个字母、数字、_ 或 -，以字母开头。',
     'is online': '在线', 'is offline: messages wait until it is back.': '离线：消息会等它恢复后处理。',
     'has not connected yet: messages wait until it does.': '尚未连接：消息会等它连接后处理。',

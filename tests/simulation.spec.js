@@ -235,3 +235,11 @@ test('the projects on a phone: one column, buttons large enough to tap', async (
   await cards.nth(1).click();
   for (const id of ['#simBack', '#simSumBtn', '#simSend']) expect((await page.locator(id).boundingBox()).height).toBeGreaterThanOrEqual(44);
 });
+
+test('a server from before the projects is reported instead of an empty list', async ({ page, backend }) => {
+  simBackend(backend);
+  backend.on('sim_list', () => ({ threads: [], worker: Date.now(), library: [{ name: 'JPCM_Review_Sims', runs: ['L2_param'] }] }));
+  await login(page);
+  await page.click('#tabSim');
+  await expect(page.locator('#simHomeStatus')).toHaveText('The server does not list projects yet: it needs its update.');
+});
