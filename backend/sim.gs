@@ -50,6 +50,8 @@ function simUser_(req) {
 function simWorker_(req) {
   const s = String(PROPS.getProperty('SIM_WORKER_SECRET') || '');
   if (s.length < 32 || String(req.worker || '') !== s) throw new Error('Not allowed');
+  // Every call of the worker shows that it is alive, also the progress reports during a long turn.
+  CacheService.getScriptCache().put('sim_worker', String(Date.now()), 21600);
 }
 
 function simProp_(key) {
@@ -196,7 +198,6 @@ function simFileGet_(req) {
 
 function simClaim_(req) {
   simWorker_(req);
-  CacheService.getScriptCache().put('sim_worker', String(Date.now()), 21600);
   if (Array.isArray(req.library)) simLibrarySave_(req.library);
   const out = { ok: true, job: null, decisions: simProp_('sim_decisions') };
   if (!simProp_('sim_queue').length) return out;

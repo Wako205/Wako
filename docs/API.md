@@ -17,9 +17,9 @@ Every call is `POST` with a JSON body `{action, token, ...}` (sent as `text/plai
 | `status` | `jobId` | `state, progress, result...` (poll until `state` is `done` or `error`) |
 | `chat_start` | `messages, convId, preset` | `jobId, convId` |
 | `chat_run` | `jobId` | job state |
-| `sim_send` | `text, threadId` (omit for a new conversation) | `thread, worker` (time the simulation computer was last seen) |
+| `sim_send` | `text, threadId` (omit for a new conversation), `base` (new conversation only: a project of `library`, or `project/runs/run`) | `thread, worker` (time the simulation computer was last seen) |
 | `sim_get` | `threadId` | `thread` (`id, title, state` pending, running or idle, `progress, messages, gpu, usd, folder`), `worker` |
-| `sim_list` | `all` (administrators: every account) | `threads` (`id, username, title, state, updated`), `worker` |
+| `sim_list` | `all` (administrators: every account) | `threads` (`id, username, title, state, updated`), `worker`, `library` (`name, runs`: the projects of the simulation folder) |
 | `sim_file` | `threadId, id` (a figure of a reply) | `data` (base64), `type` |
 | `sim_admin` (administrators) | - | `worker, users, approvals` (GPU requests that wait), `deciding` |
 | `sim_approve` (administrators) | `id, approve` | - |
