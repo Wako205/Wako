@@ -418,6 +418,15 @@
           </div>
           <div id="bookChapters" class="chlist"></div>
         </div>
+        <label for="alang">Audio language</label>
+        <select id="alang">
+          <option value="">Same as the document</option>
+          <option value="en">English</option>
+          <option value="zh-Hans">中文</option>
+          <option value="ja">日本語</option>
+        </select>
+        <div id="alangNote" class="status" style="margin:6px 0 0"></div>
+        <label id="alangReviseRow" class="hidden" style="margin-top:8px;font-weight:400"><input type="checkbox" id="alangRevise" checked> Revise the translation with Claude (better, slower; uses the Claude quota)</label>
         <label for="avoice">Voice</label>
         <div class="row" style="flex-wrap:nowrap">
         <select id="avoice" style="flex:1">
@@ -1073,7 +1082,60 @@ function classifyDoc(pages, chapters) {
   return { kind: 'book', why: n + ' pages' + (chaptered ? ', ' + real.length + ' chapters' : '') + ', no scientific features' };
 }
 
+/** Language of a text, for the audio language: 'zh', 'ja' or 'ko' by its script, 'en' when common English words are frequent, else ''. */
+const EN_COMMON = new Set('the of and to in is that for with as are was by this be on which at from it an or we not have has can these were'.split(' '));
+function docLang(text) {
+  const t = String(text).slice(0, 6000), sc = scriptLang(t);
+  if (sc) return sc.slice(0, 2);
+  const w = t.toLowerCase().match(/[a-z']+/g) || [];
+  return w.length >= 20 && w.filter((x) => EN_COMMON.has(x)).length / w.length > 0.12 ? 'en' : '';
+}
+/** The language to translate into before reading aloud, or '' when the document is already in the chosen audio language. */
+function audioTarget() {
+  const to = $('alang').value;
+  if (!to || !bookData) return '';
+  const sel = bookData.chapters.filter((c) => c.sel !== false);
+  const src = docLang((sel.length ? sel : bookData.chapters).map((c) => String(c.text || '').slice(0, 1500)).join(' '));
+  return src && src === to.slice(0, 2) ? '' : to;        // an unknown source language is translated (Azure detects it)
+}
+/** A voice that speaks the chosen audio language: a Microsoft voice of that language when the current one speaks another. */
+function matchVoice() {
+  const want = $('alang').value.slice(0, 2), v = $('avoice').value;
+  if (!want) return;
+  const has = v.startsWith('az:') ? v.slice(3, 5) : '';                 // Google voices follow the language of the text
+  if (has === want || (!has && want === 'en')) return;
+  const ok = (o) => !o.disabled && !o.parentElement.disabled;
+  const opts = Array.from($('avoice').options);
+  const pick = opts.find((o) => ok(o) && o.value.startsWith('az:' + want)) || (has ? opts.find((o) => ok(o) && !o.value.startsWith('az:')) : null);
+  if (pick) $('avoice').value = pick.value;
+}
+function renderAlang() {
+  const to = $('alang').value, note = $('alangNote');
+  const translate = !!audioTarget(), book = audioKind() === 'book';
+  $('alangReviseRow').classList.toggle('hidden', !(translate && book && docKind));
+  if (!to || !docKind) note.textContent = '';
+  else if (!translate) note.textContent = 'The document is already in this language: nothing is translated.';
+  else if (book) note.textContent = 'The selected chapters are translated first, then read aloud. Keep this page open meanwhile. Only these chapters are stored, so more chapters cannot be added to this item later.';
+  else note.textContent = 'Claude writes the listening script in this language.';
+}
+/** A chapter as pieces of at most about 3000 characters, cut at paragraph and sentence ends, for translation. */
+function trPieces(text) {
+  const out = [];
+  textParas(text).forEach((p) => {
+    if (p.length <= 3000) { out.push(p); return; }
+    let cur = '';
+    (p.match(/[^。！？!?.\n]+[。！？!?.\n]*/g) || [p]).forEach((sen) => {
+      if (cur && cur.length + sen.length > 3000) { out.push(cur.trim()); cur = ''; }
+      cur += sen;
+      while (cur.length > 6000) { out.push(cur.slice(0, 3000)); cur = cur.slice(3000); }      // no sentence end at all
+    });
+    if (cur.trim()) out.push(cur.trim());
+  });
+  return out;
+}
+const ALANG_NAME = { en: 'English', 'zh-Hans': '中文', ja: '日本語' };
 function renderKind() {
+  renderAlang();
   const line = $('kindLine');
   if (!docKind) { line.classList.add('hidden'); return; }
   line.classList.remove('hidden'); line.textContent = '';
@@ -1479,6 +1541,7 @@ async function prepareBook() {
   renderBookPanel();
 }
 $('apdf').onchange = prepareBook;
+$('alang').onchange = () => { matchVoice(); renderAlang(); };
 
 /** PDF parts of AUDIO_PAGES pages (plus one look-ahead page) for the selected page ranges. */
 async function splitPdfRanges(bytes, ranges) {
@@ -1572,6 +1635,8 @@ $('audioBtn').onclick = async () => {
     if (!docKind) await prepareBook();
     const bytes = new Uint8Array(await f.arrayBuffer());
     const kind = audioKind();
+    let translatedNote = '';
+    matchVoice();
     const payload = { action: 'audio_start', token, filename: f.name, voice: $('avoice').value, kind: kind === 'book' ? 'book' : 'paper' };
     if ($('atitle').value.trim()) payload.title = $('atitle').value.trim();
     if (kind === 'book') {
@@ -1580,6 +1645,24 @@ $('audioBtn').onclick = async () => {
       payload.chapters = bookData.chapters.map((c) => ({ title: c.title, text: c.text }));
       payload.selected = bookData.chapters.map((c, i) => (c.sel !== false ? i : -1)).filter((i) => i >= 0);
       if (!payload.selected.length) throw new Error('Select at least one chapter.');
+      const to = audioTarget();
+      if (to) {
+        // Another audio language: the selected chapters are translated here (Azure, then Claude), and only they are stored.
+        const sel = payload.selected.map((i) => bookData.chapters[i]), revise = $('alangRevise').checked, done = [];
+        let failed = 0;
+        for (let k = 0; k < sel.length; k++) {
+          const r = await trParas(trPieces(sel[k].text), to, { revise, say: (m) => setStatus(st, (k + 1) + '/' + sel.length + ' · ' + m) });
+          if (r.error) failed++;
+          done.push({ title: sel[k].title, text: r.out.filter((x) => String(x).trim()).join('\n\n') });
+        }
+        try {
+          const tt = await trParas(done.map((c) => c.title), to, { revise: false, say: () => {} });
+          done.forEach((c, i) => { if (!tt.error && String(tt.out[i] || '').trim()) c.title = tt.out[i].trim().slice(0, 80); });
+        } catch (e) {}                                        // the titles stay as they are
+        payload.chapters = done; payload.selected = done.map((c, i) => i);
+        payload.title = ((payload.title || f.name.replace(/\.[^.]+$/, '')) + ' (' + ALANG_NAME[to] + ')').slice(0, 150);
+        translatedNote = failed ? ' The Claude revision failed for ' + failed + ' of ' + sel.length + ' chapters; the Azure translation is read there.' : '';
+      }
     } else if (kind === 'thesis') {
       const sel = bookData.chapters.filter((c) => c.sel !== false);
       if (!sel.length) throw new Error('Select at least one chapter.');
@@ -1588,11 +1671,13 @@ $('audioBtn').onclick = async () => {
       setStatus(st, 'Preparing the selected chapters...');
       const { parts, total } = await splitPdfRanges(bytes, sel.map((c, i) => ({ from: c.startPage, to: c.endPage, c: i })));
       payload.parts = parts; payload.pages = total; payload.chapterTitles = sel.map((c) => c.title);
+      if (audioTarget()) payload.target = audioTarget();       // Claude writes the listening script in this language
     } else {
       setStatus(st, 'Reading the PDF...');
       const { parts, total } = await splitPdf(bytes);
       if (total > 160) throw new Error('This PDF has ' + total + ' pages; paper mode handles up to 160.');
       payload.parts = parts; payload.pages = total;
+      if (audioTarget()) payload.target = audioTarget();
     }
     const mb = JSON.stringify(payload).length / 1e6;
     if (mb > 45) throw new Error('Upload too large (' + mb.toFixed(0) + ' MB). Select fewer chapters and try again.');
@@ -1605,7 +1690,7 @@ $('audioBtn').onclick = async () => {
     try { await uploadPdf(started.id, f.name, bytes, (p) => setStatus(st, 'Conversion started. Saving the original PDF to Drive: ' + p + '%')); }
     catch (e) { saved = false; }
     setStatus(st, 'Started. It appears in My library; you can close this page meanwhile.' +
-      (saved ? '' : ' (The original PDF could not be saved to Drive; the conversion is not affected.)'));
+      (saved ? '' : ' (The original PDF could not be saved to Drive; the conversion is not affected.)') + translatedNote);
     $('apdf').value = ''; bookData = null; docKind = null; renderKind(); renderBookPanel();
     await loadLibrary();
   } catch (e) {
@@ -3822,70 +3907,75 @@ async function trLoadUsage() {
   } catch (e) { $('trUsage').textContent = ''; }
 }
 
+/**
+ * Translates paragraphs: Azure first; then Claude for the paragraphs Azure left in the source language and, with
+ * `revise`, for every paragraph (checked against its source and improved). `say` receives the status texts.
+ * Returns { out, missing, revised, cost, error }: with `error` set, `out` is the Azure draft.
+ */
+async function trParas(src, to, opt) {
+  const from = opt.from || '', revise = !!opt.revise, say = opt.say || (() => {});
+  const idx = src.map((p, i) => (p.trim() ? i : -1)).filter((i) => i >= 0);
+  const out = src.slice();
+  const batches = [];
+  let cur = [], size = 0;
+  idx.forEach((i) => {
+    const p = src[i].slice(0, TR_BATCH);
+    if (cur.length && (size + p.length > TR_BATCH || cur.length >= 900)) { batches.push(cur); cur = []; size = 0; }
+    cur.push(i); size += p.length;
+  });
+  if (cur.length) batches.push(cur);
+  for (let b = 0; b < batches.length; b++) {
+    const label = 'Translating' + (batches.length > 1 ? ' part ' + (b + 1) + ' of ' + batches.length : '');
+    const paras = batches[b].map((i) => src[i].slice(0, TR_BATCH));
+    const sayB = (msg) => say(label + (msg ? ' (' + msg + ')' : '') + '...');
+    const d = await trSend(paras, to, sayB, from);
+    batches[b].forEach((i, k) => { out[i] = d.translations[k] || ''; });
+    // Automatic detection sometimes takes Chinese for the target language and returns it unchanged:
+    // those paragraphs are sent again with the language their script shows.
+    if (!from) {
+      const again = {};
+      batches[b].forEach((i, k) => {
+        const g = scriptLang(src[i]);
+        if (g && g !== to && out[i].trim() === src[i].slice(0, TR_BATCH).trim()) (again[g] = again[g] || []).push(i);
+      });
+      for (const g of Object.keys(again)) {
+        const d2 = await trSend(again[g].map((i) => src[i].slice(0, TR_BATCH)), to, sayB, g);
+        again[g].forEach((i, k) => { out[i] = d2.translations[k] || out[i]; });
+      }
+    }
+    if (opt.onUsage) opt.onUsage(d);
+  }
+  const items = idx.map((i) => ({ i, src: src[i].slice(0, TR_BATCH), mt: out[i], missing: trUntranslated(src[i], out[i], to) }));
+  const r = { out, missing: items.filter((x) => x.missing).length, revised: false, cost: 0, error: null };
+  if (revise || r.missing) {
+    say((revise ? 'Claude is revising the translation' : 'Claude is translating ' + r.missing + ' paragraph' + (r.missing > 1 ? 's' : '') + ' Azure left out') + '...');
+    try {
+      // A short text is revised in the request itself (the answer is in 'result'); a long one becomes a job.
+      const started = await api({ action: 'translate_revise', token, to, revise, items: items.map(({ src: a, mt, missing: m }) => ({ src: a, mt, missing: m })) }, 180000);
+      const d = started.result || await waitForJob(started.jobId, (state, x) => { if (x && x.progress) say(x.progress + '...'); });
+      items.forEach((x, k) => { if (d.out && d.out[k]) out[x.i] = d.out[k]; });
+      r.revised = true; r.cost = d.cost || 0;
+    } catch (e) { r.error = e; }
+  }
+  return r;
+}
+
 $('trBtn').onclick = async () => {
   const st = $('trStatus'), to = $('trTo').value, from = $('trFrom').value;
   // A file read here keeps its paragraphs (and Word layout) unless the text was edited by hand.
   const doc = trDoc && $('trText').value === trDoc.paras.filter((p) => p.trim()).join('\n\n') ? trDoc
     : { name: 'translation.txt', kind: 'text', paras: textParas($('trText').value) };
-  const idx = doc.paras.map((p, i) => (p.trim() ? i : -1)).filter((i) => i >= 0);
-  if (!idx.length) { setStatus(st, 'Nothing to translate.', true); return; }
-  const out = doc.paras.slice();
-  const batches = [];
-  let cur = [], size = 0;
-  idx.forEach((i) => {
-    const p = doc.paras[i].slice(0, TR_BATCH);
-    if (cur.length && (size + p.length > TR_BATCH || cur.length >= 900)) { batches.push(cur); cur = []; size = 0; }
-    cur.push(i); size += p.length;
-  });
-  if (cur.length) batches.push(cur);
+  if (!doc.paras.some((p) => p.trim())) { setStatus(st, 'Nothing to translate.', true); return; }
   $('trBtn').disabled = true;
   try {
-    for (let b = 0; b < batches.length; b++) {
-      const label = 'Translating' + (batches.length > 1 ? ' part ' + (b + 1) + ' of ' + batches.length : '');
-      const paras = batches[b].map((i) => doc.paras[i].slice(0, TR_BATCH));
-      const say = (msg) => setStatus(st, label + (msg ? ' (' + msg + ')' : '') + '...');
-      const d = await trSend(paras, to, say, from);
-      batches[b].forEach((i, k) => { out[i] = d.translations[k] || ''; });
-      // Automatic detection sometimes takes Chinese for the target language and returns it unchanged:
-      // those paragraphs are sent again with the language their script shows.
-      if (!from) {
-        const again = {};
-        batches[b].forEach((i, k) => {
-          const g = scriptLang(doc.paras[i]);
-          if (g && g !== to && out[i].trim() === doc.paras[i].slice(0, TR_BATCH).trim()) (again[g] = again[g] || []).push(i);
-        });
-        for (const g of Object.keys(again)) {
-          const d2 = await trSend(again[g].map((i) => doc.paras[i].slice(0, TR_BATCH)), to, say, g);
-          again[g].forEach((i, k) => { out[i] = d2.translations[k] || out[i]; });
-        }
-      }
-      $('trUsage').textContent = fmtK(d.used, true) + ' of ' + fmtK(d.cap) + ' this month';
-    }
-    // Claude: paragraphs Azure left in the source language are translated; with the revision on, every
-    // paragraph is checked against its source and improved.
     const revise = $('trRevise').checked;
-    const items = idx.map((i) => ({ i, src: doc.paras[i].slice(0, TR_BATCH), mt: out[i], missing: trUntranslated(doc.paras[i], out[i], to) }));
-    const missing = items.filter((x) => x.missing).length;
-    if (revise || missing) {
-      setStatus(st, (revise ? 'Claude is revising the translation' : 'Claude is translating ' + missing + ' paragraph' + (missing > 1 ? 's' : '') + ' Azure left out') + '...');
-      try {
-        // A short text is revised in the request itself (the answer is in 'result'); a long one becomes a job.
-        const started = await api({ action: 'translate_revise', token, to, revise, items: items.map(({ src, mt, missing: m }) => ({ src, mt, missing: m })) }, 180000);
-        const d = started.result || await waitForJob(started.jobId, (state, x) => { if (x && x.progress) setStatus(st, x.progress + '...'); });
-        items.forEach((x, k) => { if (d.out && d.out[k]) out[x.i] = d.out[k]; });
-        trResult = { to, doc, out };
-        renderTrResult();
-        setStatus(st, 'Done. ' + (revise ? 'Revised by Claude' : 'Missing paragraphs translated by Claude') + ' (Claude cost $' + (d.cost || 0).toFixed(3) + ').');
-      } catch (e) {
-        trResult = { to, doc, out };
-        renderTrResult();
-        setStatus(st, 'Azure translation shown; the Claude step failed: ' + e.message, true);
-      }
-    } else {
-      trResult = { to, doc, out };
-      renderTrResult();
-      setStatus(st, 'Done.');
-    }
+    const r = await trParas(doc.paras, to, { from, revise, say: (m) => setStatus(st, m),
+      onUsage: (d) => { $('trUsage').textContent = fmtK(d.used, true) + ' of ' + fmtK(d.cap) + ' this month'; } });
+    trResult = { to, doc, out: r.out };
+    renderTrResult();
+    if (r.error) setStatus(st, 'Azure translation shown; the Claude step failed: ' + r.error.message, true);
+    else if (r.revised) setStatus(st, 'Done. ' + (revise ? 'Revised by Claude' : 'Missing paragraphs translated by Claude') + ' (Claude cost $' + r.cost.toFixed(3) + ').');
+    else setStatus(st, 'Done.');
   } catch (e) { setStatus(st, e.message, true); }
   $('trBtn').disabled = false;
 };
@@ -4536,6 +4626,11 @@ offLoadIndex().then(renderNet);
     'My library': '我的书库', 'PDF to audio': 'PDF 转音频', 'Chat': '对话', 'Translate': '翻译',
     // Simulation
     'AI-enhanced translate': 'AI 增强翻译',
+    'Audio language': '音频语言', 'Same as the document': '与文档相同',
+    'Revise the translation with Claude (better, slower; uses the Claude quota)': '用 Claude 修订译文（更好，较慢，占用 Claude 额度）',
+    'The document is already in this language: nothing is translated.': '文档已经是这种语言，不需要翻译。',
+    'The selected chapters are translated first, then read aloud. Keep this page open meanwhile. Only these chapters are stored, so more chapters cannot be added to this item later.': '先翻译所选章节，再朗读。翻译期间请保持页面打开。只保存这些章节，之后不能再给这个条目添加章节。',
+    'Claude writes the listening script in this language.': 'Claude 会直接用这种语言写朗读稿。',
     'Simulation': '仿真', 'Sim': '仿真', 'New simulation': '新仿真', 'Conversation': '会话', 'Simulation service': '仿真服务',
     'Describe the simulation: geometry, material, field, what to measure. Or name a run of the library to continue. Enter to send, Shift+Enter for a new line.': '描述要做的仿真：几何、材料、磁场、要测量的量；或者写出要继续的已有运行。Enter 发送，Shift+Enter 换行。',
     "Requests run on the administrator's computer: CPU models there, GPU jobs on a cloud GPU. A GPU budget above 30 CNY in one conversation waits for the administrator's approval. Scripts and results are kept in the administrator's Google Drive. A reply takes 1 to 25 min; you may close this page and come back.": '请求在管理员的电脑上运行：CPU 模型直接在该电脑上算，GPU 任务提交到云端 GPU。一个会话的 GPU 预算超过 30 CNY 时，需要管理员批准。脚本和结果保存在管理员的 Google Drive。一次回复需要 1 到 25 分钟，可以关闭页面稍后再来。',
