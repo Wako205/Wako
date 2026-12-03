@@ -366,8 +366,9 @@ def main():
         worked = False
         try:
             body = {'action': 'sim_claim', 'host': socket.gethostname(), 'version': VERSION}
-            lib = library_index(conf)                      # sent when it changed, and every 30 minutes
-            if lib != lib_sent or time.time() - lib_at > 1800: body['library'] = lib
+            # The projects are sent when they changed, and every 5 minutes: a backend being deployed may have ignored them.
+            lib = library_index(conf)
+            if lib != lib_sent or time.time() - lib_at > 300: body['library'] = lib
             r = post(conf, body)
             if 'library' in body: lib_sent, lib_at = lib, time.time()
             for d in r.get('decisions') or []:     # the owner approved or rejected a GPU request
