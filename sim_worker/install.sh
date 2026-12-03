@@ -1,7 +1,7 @@
 #!/bin/bash
 # Sets up the simulation worker on the Mac mini. Safe to run again: existing files are kept. It does not start the worker.
 set -e
-CONF="$HOME/.wako_sim"; REPO="$(cd "$(dirname "$0")/.." && pwd)"; PLIST="$HOME/Library/LaunchAgents/com.wako.sim-worker.plist"
+CONF="$HOME/.wako_sim"; REPO="$(cd "$(dirname "$0")/.." && pwd)"; PLIST="$CONF/com.wako.sim-worker.plist"; AGENTS="$HOME/Library/LaunchAgents"
 PY="$(command -v python3)"
 mkdir -p "$CONF"; chmod 700 "$CONF"
 if [ ! -s "$CONF/worker_secret" ]; then "$PY" -c "import secrets; print(secrets.token_hex(24))" > "$CONF/worker_secret"; echo "created worker_secret"; fi
@@ -19,7 +19,7 @@ source ~/.zshrc >/dev/null 2>&1
 printf %s "$ANTHROPIC_API_KEY"
 KEY
 chmod 700 "$CONF/keyhelper.sh"
-mkdir -p "$HOME/Library/LaunchAgents"
+# The launchd job is written here and only copied to LaunchAgents by the start command, so nothing starts by itself.
 cat > "$PLIST" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -31,4 +31,5 @@ cat > "$PLIST" <<PL
 </dict></plist>
 PL
 echo "ready. worker secret: $CONF/worker_secret (copy it into the Script Property SIM_WORKER_SECRET)"
-echo "start: launchctl load $PLIST   stop: launchctl unload $PLIST   log: $CONF/worker.log"
+echo "start: cp $PLIST $AGENTS/ && launchctl load $AGENTS/com.wako.sim-worker.plist"
+echo "stop:  launchctl unload $AGENTS/com.wako.sim-worker.plist && rm $AGENTS/com.wako.sim-worker.plist   log: $CONF/worker.log"

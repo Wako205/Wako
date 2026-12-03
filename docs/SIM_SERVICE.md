@@ -34,11 +34,11 @@ The agent runs for other people, so it is confined:
 
 1. `git clone https://github.com/Wako205/Wako ~/wako_sim/repo` (update: `git -C ~/wako_sim/repo pull`).
 2. `bash ~/wako_sim/repo/sim_worker/install.sh`: creates `~/.wako_sim/` (config, a new worker secret, the key helper)
-   and the launchd job `com.wako.sim-worker` (not started).
+   and the launchd job file `~/.wako_sim/com.wako.sim-worker.plist` (not installed, so nothing starts by itself).
 3. The Anthropic API key of the service: `~/.wako_sim/anthropic_key` (one line, mode 600), else `ANTHROPIC_API_KEY` of `~/.zshrc`.
 4. The administrator copies the worker secret into the Script Property `SIM_WORKER_SECRET` and lists the accounts in
    `SIM_USERS` (comma separated, `*` for all; administrators always have access).
-5. Start: `launchctl load ~/Library/LaunchAgents/com.wako.sim-worker.plist`. Log: `~/.wako_sim/worker.log`.
+5. Start (and at every login from then on): `cp ~/.wako_sim/com.wako.sim-worker.plist ~/Library/LaunchAgents/ && launchctl load ~/Library/LaunchAgents/com.wako.sim-worker.plist`. Log: `~/.wako_sim/worker.log`.
 
 ## Status
 
