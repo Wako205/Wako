@@ -30,6 +30,11 @@ The agent runs for other people, so it is confined:
 - no key in its environment: the Anthropic key comes from a key helper, the GPU keys are read only by the worker;
 - `--bare`: no hooks, no project settings, no CLAUDE.md discovery, no MCP servers from the folder.
 
+Checked on the Mac mini on 2026-12-03 with a script run by the agent inside the sandbox (Claude Code 2.1.330): reads of
+`~/.zshrc`, `~/.wako_sim/*`, `~/.suanli`, `~/.ssh`, `~/Documents` and the other Google Drive folders denied; writes to the
+library, to another conversation folder, to `~/wako_sim` and to `~/Library/LaunchAgents` denied; network denied; no key
+in the environment; allowed: reading the library, writing its own folder and the temporary directory.
+
 ## Setup on the Mac mini
 
 1. `git clone https://github.com/Wako205/Wako ~/wako_sim/repo` (update: `git -C ~/wako_sim/repo pull`).

@@ -113,9 +113,10 @@ def run_agent(conf, ws, user, text, session, tick=None):
     run = os.path.join(CONF_DIR, 'run'); os.makedirs(run, exist_ok=True)
     sp = os.path.join(run, 'settings.json'); wr(sp, json.dumps(agent_settings(conf, ws)))
     tmp = os.environ.get('TMPDIR') or '/tmp'
-    # No secret in this environment: the sandboxed commands inherit it.
+    # No secret in this environment: the sandboxed commands inherit it. Inside the sandbox the temporary directory is
+    # /tmp/claude-<uid> (measured on the Mac mini, Claude Code 2.1.330): the matplotlib cache goes there.
     env = {'PATH': os.path.dirname(conf['claude_bin']) + ':/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'HOME': HOME,
-           'TMPDIR': tmp, 'LANG': 'en_US.UTF-8', 'MPLBACKEND': 'Agg', 'MPLCONFIGDIR': os.path.join(tmp, 'wako_sim_mpl'),
+           'TMPDIR': tmp, 'LANG': 'en_US.UTF-8', 'MPLBACKEND': 'Agg', 'MPLCONFIGDIR': '/tmp/claude-%d/mpl' % os.getuid(),
            'PYTHONDONTWRITEBYTECODE': '1', 'USER': os.environ.get('USER', '')}
     msg = '[Message from the account "%s" through the Wako205 simulation chat]\n%s' % (user, text)
 
